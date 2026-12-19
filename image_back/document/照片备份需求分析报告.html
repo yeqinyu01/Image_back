@@ -1,0 +1,1793 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Android 相册图片与视频备份 App 与后端按图集、多目录无损备份的需求分析报告 v1.0 需求基线确认版：当前图集内按创建时间从早到晚自动选取未备份媒体、蓝绿状态、永久日志及删除、补齐到完成并失效。">
+<title>照片备份需求分析报告 · v1.0 需求基线确认版</title>
+<!--
+  照片备份需求分析报告 · v1.0 需求基线确认版
+  单文件、离线可读。可直接修改 HTML 源码；也可在浏览器中点击“编辑报告”后修改，再下载 HTML 副本保存。
+-->
+<style>
+:root {
+  --canvas: #e7ede7;
+  --paper: #fbfaf6;
+  --paper-deep: #f3f5ef;
+  --ink: #172622;
+  --ink-soft: #40534d;
+  --muted: #687873;
+  --line: #d7dfd9;
+  --line-strong: #b9c6be;
+  --accent: #155e55;
+  --accent-deep: #0a3b36;
+  --accent-wash: #eaf2ed;
+  --accent-warm: #c8643d;
+  --green: #267d5f;
+  --green-ink: #15543f;
+  --green-bg: #e8f5ee;
+  --blue: #3379ac;
+  --blue-ink: #1e527a;
+  --blue-bg: #eaf3fa;
+  --amber: #b97018;
+  --amber-ink: #7b4a0c;
+  --amber-bg: #fff3dd;
+  --red: #a54a3f;
+  --red-bg: #fff0ea;
+  --sans: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif;
+  --serif: "Songti SC", "Noto Serif SC", "STSong", "SimSun", serif;
+  --mono: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --shadow: 0 26px 80px rgba(24, 47, 40, .13), 0 2px 10px rgba(24, 47, 40, .05);
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  color: var(--ink);
+  background-color: var(--canvas);
+  background-image:
+    radial-gradient(circle at 12% 8%, rgba(255, 245, 218, .9), transparent 31rem),
+    radial-gradient(circle at 91% 20%, rgba(183, 213, 198, .72), transparent 37rem),
+    linear-gradient(rgba(25, 68, 59, .035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(25, 68, 59, .035) 1px, transparent 1px);
+  background-size: auto, auto, 34px 34px, 34px 34px;
+  font-family: var(--sans);
+  font-size: 15.5px;
+  line-height: 1.78;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+::selection { background: #f3d6ae; color: #2d2416; }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+strong { color: var(--ink); font-weight: 700; }
+p { margin: 0 0 14px; }
+ul, ol { margin: 10px 0 16px; padding-left: 1.35em; }
+li { margin: 6px 0; }
+li::marker { color: var(--accent-warm); font-weight: 700; }
+abbr { text-decoration: none; }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.skip-link {
+  position: fixed; left: 16px; top: -100px; z-index: 1000;
+  padding: 10px 16px; border-radius: 10px; background: #fff; color: var(--ink);
+  border: 2px solid var(--accent); font-weight: 700; text-decoration: none;
+}
+.skip-link:focus { top: 12px; }
+
+/* ---------- 顶部可编辑工具栏 ---------- */
+.toolbar {
+  position: sticky; top: 0; z-index: 100;
+  background: rgba(250, 249, 244, .93);
+  border-bottom: 1px solid rgba(160, 177, 168, .42);
+  box-shadow: 0 5px 22px rgba(24, 47, 40, .06);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+.toolbar__inner {
+  max-width: 1360px; min-height: 58px; margin: 0 auto; padding: 9px 24px;
+  display: flex; align-items: center; justify-content: space-between; gap: 18px;
+}
+.toolbar__brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.toolbar__mark {
+  width: 36px; height: 36px; flex: 0 0 36px; display: grid; place-items: center;
+  border-radius: 11px; color: #eaf4ed; background: var(--accent-deep);
+  font: 700 11px/1 var(--mono); letter-spacing: .05em;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14);
+}
+.toolbar__brand strong { display: block; font-size: 13px; line-height: 1.3; letter-spacing: .01em; }
+.toolbar__brand span { display: block; color: var(--muted); font-size: 11px; line-height: 1.35; margin-top: 1px; }
+.toolbar__actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.mode-label {
+  display: inline-flex; align-items: center; gap: 6px; margin-right: 4px;
+  color: var(--muted); font-size: 12px; white-space: nowrap;
+}
+.mode-label::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; background: #8da199;
+}
+body.editing .mode-label { color: var(--accent-warm); font-weight: 700; }
+body.editing .mode-label::before { background: var(--accent-warm); box-shadow: 0 0 0 4px rgba(200, 100, 61, .13); }
+.tool-btn {
+  appearance: none; -webkit-appearance: none; border: 1px solid var(--line-strong);
+  border-radius: 999px; padding: 8px 14px; background: #fffdf8; color: var(--ink);
+  font: 600 12.5px/1.2 var(--sans); cursor: pointer; white-space: nowrap;
+  transition: background .18s ease, color .18s ease, border-color .18s ease, transform .18s ease;
+}
+.tool-btn:hover { border-color: var(--accent); transform: translateY(-1px); }
+.tool-btn:active { transform: translateY(0); }
+.tool-btn:focus-visible { outline: 3px solid rgba(200, 100, 61, .32); outline-offset: 2px; }
+.tool-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tool-btn--save { background: var(--ink); color: #fffdf8; border-color: var(--ink); }
+.tool-btn--save:hover { background: var(--accent-deep); border-color: var(--accent-deep); }
+.tool-btn--quiet { background: transparent; }
+.noscript-note {
+  max-width: 1312px; margin: 14px auto 0; padding: 11px 16px;
+  border: 1px solid #e4cc9d; border-radius: 12px; background: var(--amber-bg); color: var(--amber-ink);
+  font-size: 13px;
+}
+
+/* ---------- 纸张与封面 ---------- */
+.page { max-width: 1360px; margin: 0 auto; padding: 24px 24px 68px; }
+.paper {
+  position: relative; border-radius: 28px; background: var(--paper);
+  border: 1px solid rgba(255, 255, 255, .7); box-shadow: var(--shadow);
+  outline: none;
+  transition: box-shadow .22s ease;
+}
+body.editing .paper {
+  box-shadow: 0 0 0 3px rgba(200, 100, 61, .36), 0 28px 80px rgba(24, 47, 40, .16);
+}
+#report[contenteditable="true"] { caret-color: var(--accent-warm); }
+#report[contenteditable="true"] a { cursor: text; }
+#report[contenteditable="true"] .table-wrap { cursor: text; }
+#report[contenteditable="true"] ::selection { background: #f4d8b4; }
+
+.cover {
+  position: relative; isolation: isolate; overflow: hidden;
+  display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(280px, .72fr);
+  grid-template-areas: "copy visual" "meta meta";
+  gap: 28px 48px; min-height: 610px; padding: 66px 72px 34px;
+  color: #eaf3ed; border-radius: 28px 28px 0 0;
+  background:
+    radial-gradient(circle at 84% 21%, rgba(105, 177, 150, .28), transparent 35%),
+    radial-gradient(circle at 5% 102%, rgba(224, 143, 87, .22), transparent 37%),
+    linear-gradient(135deg, #082c2a 0%, #113e38 54%, #1b4e45 100%);
+}
+.cover::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, .04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, .04) 1px, transparent 1px);
+  background-size: 48px 48px;
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, .45) 60%, transparent 92%);
+  mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, .45) 60%, transparent 92%);
+}
+.cover::after {
+  content: ""; position: absolute; z-index: -1; right: -174px; bottom: -214px;
+  width: 470px; height: 470px; border-radius: 50%;
+  border: 1px solid rgba(233, 215, 168, .22);
+  box-shadow: 0 0 0 46px rgba(233, 215, 168, .035), 0 0 0 92px rgba(233, 215, 168, .025);
+  pointer-events: none;
+}
+.cover__copy { grid-area: copy; align-self: center; min-width: 0; }
+.cover__visual { grid-area: visual; align-self: center; justify-self: end; min-width: 0; width: 100%; max-width: 360px; margin: 0; }
+.cover__meta { grid-area: meta; }
+.eyebrow {
+  margin: 0; color: #a9d2c3; font: 700 11px/1.3 var(--mono);
+  letter-spacing: .17em; text-transform: uppercase;
+}
+.cover__badge {
+  display: inline-flex; align-items: center; gap: 8px; margin-top: 22px;
+  padding: 6px 11px 6px 13px; border: 1px solid rgba(219, 238, 226, .21); border-radius: 999px;
+  background: rgba(255, 255, 255, .065); color: #c5dbd0;
+  font-size: 12px; letter-spacing: .03em;
+}
+.cover__badge span {
+  padding: 2px 7px; border-radius: 999px; background: #e9c591; color: #2d2417;
+  font: 700 10px/1.3 var(--mono); letter-spacing: .02em;
+}
+.cover h1 {
+  margin: 22px 0 18px; color: #fbf7ed; font-family: var(--serif);
+  font-size: clamp(54px, 5.8vw, 83px); font-weight: 700;
+  line-height: 1.04; letter-spacing: -.045em;
+}
+.cover h1 span { display: block; color: #f1c899; }
+.cover__lead {
+  margin: 0; color: #dce9e2; font-size: 17px; line-height: 1.72; letter-spacing: .01em;
+}
+.cover__statement {
+  margin: 29px 0 0; padding-left: 17px; border-left: 2px solid #d78359;
+  color: #b9cfc5; font-size: 14.5px; line-height: 1.85; max-width: 31em;
+}
+
+.cover__visual figcaption {
+  margin: 12px 7px 0; color: #99b7ac; font-size: 11px; text-align: right; letter-spacing: .02em;
+}
+.gallery-demo {
+  padding: 16px 15px 14px; border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, .17);
+  background: linear-gradient(150deg, rgba(248, 246, 233, .145), rgba(248, 246, 233, .07));
+  box-shadow: 0 24px 50px rgba(2, 21, 19, .32), inset 0 1px 0 rgba(255, 255, 255, .12);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  transform: rotate(1.2deg);
+}
+.gallery-demo__bar {
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+  gap: 6px; margin-bottom: 13px; color: #d4e3db; font-size: 10.5px;
+}
+.gallery-demo__bar > span:nth-child(2) { font-weight: 700; letter-spacing: .05em; }
+.gallery-demo__bar > span:last-child { text-align: right; color: #9fbdb2; font-family: var(--mono); font-size: 9px; }
+.dots { display: inline-flex; gap: 4px; align-items: center; }
+.dots i { width: 5px; height: 5px; border-radius: 50%; background: #92ada2; display: block; }
+.dots i:first-child { background: #e3b57c; }
+.mini-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.photo-tile {
+  position: relative; isolation: isolate; overflow: hidden;
+  aspect-ratio: 1 / 1.07; border-radius: 11px; border: 3px solid var(--green);
+  background: var(--sky, #b9d1c7);
+  box-shadow: 0 5px 13px rgba(1, 16, 15, .16);
+}
+.photo-tile::before {
+  content: ""; position: absolute; z-index: -1; width: 58%; aspect-ratio: 1; border-radius: 50%;
+  top: 13%; right: 9%; background: var(--sun, #f6e1b6); opacity: .9;
+}
+.photo-tile::after {
+  content: ""; position: absolute; z-index: -1; inset: 46% -15% -28% -15%;
+  background: var(--land, #4e806f);
+  clip-path: polygon(0 58%, 26% 15%, 45% 45%, 66% 20%, 100% 63%, 100% 100%, 0 100%);
+}
+.photo-tile--green { border-color: #4fbb8e; }
+.photo-tile--blue { border-color: #6cabd9; }
+.photo-tile--a { --sky: #b6d1c6; --sun: #f4dcaa; --land: #4b7d6d; }
+.photo-tile--b { --sky: #e0c3ad; --sun: #f6e0b8; --land: #90624f; }
+.photo-tile--c { --sky: #b3cadc; --sun: #f1e4cc; --land: #486d88; }
+.photo-tile--d { --sky: #dbd6ba; --sun: #f1dca7; --land: #777954; }
+.photo-tile--e { --sky: #c7c4d9; --sun: #f2e2c6; --land: #626b88; }
+.photo-tile--f { --sky: #c6d4bd; --sun: #ecd89c; --land: #66795d; }
+.photo-tile__badge {
+  position: absolute; z-index: 2; top: 5px; left: 5px;
+  padding: 2px 6px; border-radius: 999px; color: #fff;
+  background: rgba(14, 39, 34, .73); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+  font: 700 8px/1.35 var(--mono); letter-spacing: .01em;
+}
+.photo-tile--green .photo-tile__badge { background: rgba(20, 92, 68, .91); }
+.photo-tile--blue .photo-tile__badge { background: rgba(28, 87, 131, .92); }
+.photo-tile__play {
+  position: absolute; z-index: 2; top: 50%; left: 50%; width: 24px; height: 24px;
+  display: grid; place-items: center; padding-left: 2px; transform: translate(-50%, -50%);
+  border: 1px solid rgba(255, 255, 255, .5); border-radius: 50%;
+  color: #fffdf5; background: rgba(7, 39, 35, .64); font-size: 8px; line-height: 1;
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+}
+.photo-tile__duration {
+  position: absolute; z-index: 2; right: 5px; bottom: 5px; padding: 1px 4px; border-radius: 4px;
+  color: #fffdf5; background: rgba(7, 39, 35, .72); font: 600 7px/1.4 var(--mono);
+}
+.photo-tile__progress {
+  position: absolute; z-index: 2; left: 8px; right: 8px; bottom: 7px; height: 3px;
+  overflow: hidden; border-radius: 999px; background: rgba(26, 25, 20, .28);
+}
+.photo-tile__progress i { display: block; width: 36%; height: 100%; border-radius: inherit; background: #ffe3b5; }
+.demo-legend {
+  display: flex; flex-wrap: wrap; gap: 6px 11px; padding-top: 12px;
+  color: #c5d8ce; font-size: 9.5px; line-height: 1.4;
+}
+.demo-legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.demo-legend .demo-legend__note {
+  display: block; flex-basis: 100%; margin-top: 1px; color: #a2c0b5;
+  font-size: 8.8px; line-height: 1.55; white-space: normal;
+}
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; }
+.dot--green { background: #57bf96; }
+.dot--blue { background: #73b0db; }
+.dot--gray { background: #98a59f; }
+
+.cover__meta {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px;
+  margin-top: 34px; overflow: hidden; border: 1px solid rgba(255, 255, 255, .15);
+  border-radius: 16px; background: rgba(255, 255, 255, .15);
+}
+.cover__meta > div { padding: 13px 15px 14px; background: rgba(7, 35, 31, .5); min-width: 0; }
+.cover__meta dt { color: #92b3a6; font-size: 10.5px; line-height: 1.4; letter-spacing: .05em; }
+.cover__meta dd { margin: 5px 0 0; color: #edf4ed; font-size: 13px; line-height: 1.5; font-weight: 600; }
+.cover__meta dd small { display: block; margin-top: 1px; color: #a9c2b8; font-weight: 400; font-size: 11px; }
+
+/* ---------- 版面、目录与正文 ---------- */
+.doc-layout { display: grid; grid-template-columns: 232px minmax(0, 1fr); align-items: start; }
+.toc {
+  position: sticky; top: 83px; align-self: start;
+  max-height: calc(100vh - 104px); overflow-y: auto; scrollbar-width: thin;
+  padding: 37px 18px 40px 36px; border-right: 1px solid var(--line);
+}
+.toc__label { margin: 0 0 13px; color: var(--accent-warm); font: 700 10px/1.2 var(--mono); letter-spacing: .16em; }
+.toc h2 { margin: 0 0 17px; font-family: var(--serif); font-size: 24px; line-height: 1.25; letter-spacing: -.02em; }
+.toc ol { list-style: none; margin: 0; padding: 0; }
+.toc li { margin: 0; }
+.toc a {
+  display: flex; align-items: baseline; gap: 8px; padding: 7px 9px; margin: 1px 0;
+  border-radius: 8px; color: var(--ink-soft); font-size: 12.5px; line-height: 1.5; text-decoration: none;
+  transition: background .16s ease, color .16s ease;
+}
+.toc a span { flex: 0 0 19px; color: #8a9a93; font: 600 9.5px/1.4 var(--mono); letter-spacing: .02em; }
+.toc a:hover { background: #edf3ee; color: var(--accent-deep); }
+.toc a.is-active { background: var(--accent-deep); color: #fffdf6; }
+.toc a.is-active span { color: #b9d5c8; }
+.toc__note {
+  margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line);
+  color: var(--muted); font-size: 11px; line-height: 1.6;
+}
+
+.content { min-width: 0; padding: 39px 56px 50px 52px; }
+section { padding: 7px 0 46px; border-bottom: 1px solid var(--line); scroll-margin-top: 83px; }
+section:last-of-type { border-bottom: 0; padding-bottom: 30px; }
+.section-heading { display: flex; align-items: flex-start; gap: 17px; margin: 11px 0 17px; }
+.section-index {
+  flex: 0 0 auto; margin-top: 9px; padding: 5px 8px; border: 1px solid var(--line-strong);
+  border-radius: 999px; background: #f0f5ef; color: var(--accent);
+  font: 700 10px/1 var(--mono); letter-spacing: .04em;
+}
+.section-heading .eyebrow { color: #7c948b; margin: 0 0 5px; font-size: 9.5px; letter-spacing: .15em; }
+h2 {
+  margin: 0; color: var(--ink); font-family: var(--serif);
+  font-size: 31px; font-weight: 700; line-height: 1.28; letter-spacing: -.022em;
+}
+h3 {
+  margin: 28px 0 11px; color: var(--ink); font-size: 17px; font-weight: 700;
+  line-height: 1.55; letter-spacing: -.005em;
+}
+h4 { margin: 20px 0 8px; font-size: 14px; line-height: 1.5; }
+.lead { color: var(--ink); font-size: 17px; line-height: 1.86; margin-bottom: 22px; }
+.content p { color: var(--ink-soft); }
+.content p:last-child { margin-bottom: 0; }
+.micro { color: var(--muted); font-size: 12px; line-height: 1.65; }
+.muted { color: var(--muted); }
+.nowrap { white-space: nowrap; }
+.section-kicker {
+  margin: 26px 0 0; padding: 12px 15px; border-left: 2px solid var(--accent-warm);
+  background: #f7f5ee; border-radius: 0 10px 10px 0; color: var(--ink-soft); font-size: 13px;
+}
+
+.edit-guide {
+  display: flex; align-items: flex-start; gap: 12px; margin: 0 0 33px; padding: 13px 16px;
+  border: 1px dashed #bfcfc4; border-radius: 14px; background: #f4f7f1;
+  color: var(--ink-soft); font-size: 12.5px; line-height: 1.7;
+}
+.edit-guide__icon {
+  flex: 0 0 26px; width: 26px; height: 26px; display: grid; place-items: center; margin-top: 1px;
+  border-radius: 8px; background: var(--accent-deep); color: #f6e6c9; font: 700 11px/1 var(--mono);
+}
+.edit-guide strong { display: block; margin-bottom: 1px; font-size: 12.5px; }
+.edit-guide p { margin: 0; color: inherit; }
+
+.callout {
+  margin: 19px 0 22px; padding: 16px 19px 16px 21px;
+  border-left: 3px solid var(--accent); border-radius: 0 14px 14px 0;
+  background: var(--accent-wash); color: var(--ink-soft); font-size: 14px; line-height: 1.8;
+}
+.callout p { color: inherit; margin-bottom: 8px; }
+.callout p:last-child { margin-bottom: 0; }
+.callout__title { display: block; margin-bottom: 3px; color: var(--ink); font-weight: 700; }
+.callout--warm { border-left-color: var(--accent-warm); background: #fbf2e5; }
+.callout--quiet { border-left-color: var(--line-strong); background: #f5f5ef; }
+.callout code { background: rgba(255, 255, 255, .55); }
+
+.principle-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; margin: 20px 0 23px; }
+.principle {
+  position: relative; padding: 18px 19px 17px; border: 1px solid var(--line); border-radius: 16px;
+  background: linear-gradient(145deg, #fffdf8, #f4f7f0); min-width: 0;
+}
+.principle__num { color: var(--accent-warm); font: 700 10px/1.3 var(--mono); letter-spacing: .1em; }
+.principle h3 { margin: 7px 0 6px; font-size: 16px; }
+.principle p { margin: 0; font-size: 13px; line-height: 1.8; color: var(--ink-soft); }
+
+/* ---------- 标签、状态与提示 ---------- */
+.tag {
+  display: inline-flex; align-items: center; justify-content: center; vertical-align: 1px;
+  padding: 3px 7px; border: 1px solid transparent; border-radius: 999px;
+  font: 700 10px/1.35 var(--sans); letter-spacing: .01em; white-space: nowrap;
+}
+.tag--p0 { color: var(--green-ink); background: #edf6f0; border-color: #bfdbcd; }
+.tag--p1 { color: #6c5a37; background: #f6f1e4; border-color: #e2d4b6; }
+.tag--pending { color: var(--amber-ink); background: var(--amber-bg); border-color: #edd4a5; }
+.tag--ok { color: var(--green-ink); background: var(--green-bg); border-color: #b6dccb; }
+.tag--info { color: var(--blue-ink); background: var(--blue-bg); border-color: #bfd9eb; }
+.tag--row { display: inline-block; margin-top: 4px; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 7px 14px; align-items: center; margin: 12px 0 15px; color: var(--ink-soft); font-size: 12px; }
+.legend > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.swatch {
+  display: inline-block; width: 15px; height: 15px; flex: 0 0 15px;
+  border: 3px solid currentColor; border-radius: 4px; background: #fffaf0;
+}
+.swatch--green { color: var(--green); }
+.swatch--blue { color: var(--blue); }
+.swatch--gray { color: #8c9c95; border-style: dashed; }
+
+/* ---------- 表格 ---------- */
+.table-wrap {
+  margin: 15px 0 21px; overflow-x: auto; border: 1px solid var(--line);
+  border-radius: 14px; background: #fffdf9; scrollbar-width: thin;
+}
+.table-wrap:focus-visible { outline: 2px solid rgba(200, 100, 61, .55); outline-offset: 3px; }
+table { width: 100%; min-width: 690px; border-collapse: collapse; font-size: 13px; line-height: 1.75; }
+caption {
+  padding: 9px 13px; border-bottom: 1px solid var(--line); background: #f6f5ef;
+  color: var(--muted); font-size: 11px; line-height: 1.5; text-align: left; letter-spacing: .02em;
+}
+thead th {
+  padding: 10px 12px; color: var(--ink); background: #edf2ed; text-align: left;
+  font-weight: 700; font-size: 12px; line-height: 1.5; white-space: nowrap;
+  border-bottom: 1px solid var(--line-strong);
+}
+tbody td { padding: 10px 12px; color: var(--ink-soft); vertical-align: top; border-bottom: 1px solid #e7ece7; overflow-wrap: anywhere; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:nth-child(even) td { background: rgba(246, 247, 241, .5); }
+td strong { color: var(--ink); }
+td.mono, .mono { font-family: var(--mono); font-size: .9em; letter-spacing: -.02em; }
+th.col-id, td.col-id { width: 1%; white-space: nowrap; color: var(--accent); font: 700 11px/1.9 var(--mono); letter-spacing: -.01em; }
+td.col-narrow { white-space: nowrap; }
+.table-wrap--compact table { min-width: 590px; }
+.row-actions { white-space: nowrap; }
+
+code {
+  padding: 1px 5px; border-radius: 5px; background: #eef2ed; color: #274740;
+  font-family: var(--mono); font-size: .88em;
+}
+pre {
+  margin: 0; padding: 17px 19px; overflow-x: auto; color: #dbeae2; background: #123b36;
+  font: 12.5px/1.8 var(--mono); border-radius: 14px; tab-size: 2;
+}
+pre code { padding: 0; background: transparent; color: inherit; font-size: inherit; }
+.code-block { margin: 14px 0 12px; border-radius: 14px; overflow: hidden; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1); }
+
+/* ---------- 流程图 ---------- */
+.arch-figure { margin: 19px 0 23px; }
+.arch {
+  display: grid; grid-template-columns: minmax(118px, .95fr) auto minmax(138px, 1.05fr) auto minmax(116px, .95fr);
+  align-items: center; gap: 7px; padding: 17px 15px;
+  border: 1px solid var(--line); border-radius: 16px; background: #f7f7f0;
+}
+.arch__node {
+  display: flex; flex-direction: column; justify-content: center; min-width: 0;
+  padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 12px;
+  background: #fffdf8; box-shadow: 0 3px 9px rgba(24, 47, 40, .045);
+}
+.arch__node strong { display: block; margin: 3px 0; font-size: 13.5px; line-height: 1.4; }
+.arch__node small { color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+.arch__kicker { color: var(--accent-warm); font: 700 8.5px/1.3 var(--mono); letter-spacing: .12em; }
+.arch__node--dark { color: #f2f6ef; background: var(--accent-deep); border-color: var(--accent-deep); }
+.arch__node--dark strong { color: #fffdf5; }
+.arch__node--dark small { color: #acc8bb; }
+.arch__node--dark .arch__kicker { color: #e2b581; }
+.arch__arrow {
+  display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px;
+  min-width: 72px; color: var(--muted); font-size: 9.5px; line-height: 1.4; text-align: center;
+}
+.arch__arrow span { white-space: nowrap; }
+.arch__arrow::after { content: "→"; color: var(--accent-warm); font-size: 20px; line-height: 1.05; font-weight: 700; }
+.arch__targets { display: flex; flex-direction: column; gap: 6px; justify-content: center; min-width: 0; }
+.arch__target {
+  padding: 8px 11px; border: 1px solid var(--line-strong); border-left: 4px solid var(--green);
+  border-radius: 8px; background: #fffdf8; color: var(--ink); font-size: 11.5px; font-weight: 600;
+  line-height: 1.45; white-space: nowrap;
+}
+.arch__target:nth-child(2) { border-left-color: var(--blue); }
+.arch__target:nth-child(3) { border-left-color: var(--amber); }
+.arch__target small { display: block; color: var(--muted); font-weight: 400; font-size: 9.5px; }
+.arch-figure figcaption { margin: 8px 3px 0; color: var(--muted); font-size: 11.5px; line-height: 1.65; }
+
+.state-flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin: 15px 0 11px; }
+.state-node {
+  flex: 1 1 150px; min-width: 130px; padding: 12px 14px;
+  border: 1px solid var(--line-strong); border-radius: 12px; background: #fffdf8;
+}
+.state-node b { display: block; margin-bottom: 2px; font-size: 13px; line-height: 1.45; color: var(--ink); }
+.state-node small { display: block; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.state-arrow { flex: 0 0 auto; align-self: center; color: var(--accent-warm); font-weight: 700; font-size: 17px; }
+.state-node--verified { border-color: #acd5c1; background: var(--green-bg); }
+.state-node--verified b { color: var(--green-ink); }
+.state-retry {
+  margin: 0 0 20px; padding: 9px 13px; border: 1px dashed #dfc6a0; border-radius: 10px;
+  background: #fbf5e8; color: var(--amber-ink); font-size: 12px; line-height: 1.7;
+}
+.state-retry b { color: var(--amber-ink); }
+
+.status-card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; margin: 14px 0 13px; }
+.status-card {
+  min-width: 0; padding: 16px 15px 14px; border: 2px solid var(--card-border);
+  border-radius: 15px; background: var(--card-bg);
+}
+.status-card--green { --card-border: var(--green); --card-bg: var(--green-bg); --card-ink: var(--green-ink); }
+.status-card--blue { --card-border: var(--blue); --card-bg: var(--blue-bg); --card-ink: var(--blue-ink); }
+.status-card__top { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; }
+.status-card__top .swatch { flex: 0 0 20px; width: 20px; height: 20px; border-width: 4px; border-radius: 5px; background: rgba(255, 255, 255, .48); }
+.status-card h4 { margin: 0; color: var(--card-ink); font-size: 14px; line-height: 1.4; }
+.status-card p { margin: 0 0 8px; color: var(--ink-soft); font-size: 12px; line-height: 1.75; }
+.status-card__sample {
+  display: inline-block; padding: 2px 8px; border-radius: 999px; color: var(--card-ink);
+  background: rgba(255, 255, 255, .58); font: 700 10.5px/1.7 var(--mono);
+}
+.status-unavailable { margin: 0 0 20px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.status-unavailable .swatch { vertical-align: -3px; margin-right: 3px; }
+
+/* ---------- 实体关系、问题与清单 ---------- */
+.relation-line {
+  margin: 10px 0 19px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 11px;
+  background: #f7f7f0; color: var(--ink-soft); font-size: 12.5px; line-height: 1.8;
+}
+.relation-line b { color: var(--accent-deep); }
+
+.scope-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; margin: 14px 0 5px; }
+.scope-box { padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: #fffdf8; }
+.scope-box h4 { margin: 0 0 7px; font-size: 13.5px; color: var(--ink); }
+.scope-box ul { margin: 0; font-size: 12.5px; line-height: 1.8; }
+.scope-box li { margin: 4px 0; }
+.scope-box--out { background: #f7f4ed; border-style: dashed; }
+
+.checklist { list-style: none; padding-left: 0; margin: 12px 0 20px; }
+.checklist li { position: relative; margin: 7px 0; padding-left: 25px; color: var(--ink-soft); font-size: 13.5px; }
+.checklist li::before {
+  content: ""; position: absolute; left: 1px; top: 6px; width: 12px; height: 12px;
+  border: 1.5px solid var(--accent); border-radius: 3px; background: #fffdf8;
+}
+
+.review-table td:last-child { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.review-table td.result { color: var(--ink-soft); }
+
+/* ---------- 页脚 ---------- */
+.doc-footer {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px 40px; align-items: end;
+  padding: 30px 56px 30px 52px; border-top: 1px solid var(--line);
+  border-radius: 0 0 28px 28px;
+  background:
+    radial-gradient(circle at 100% 100%, rgba(200, 100, 61, .12), transparent 27rem),
+    #f1f4ed;
+}
+.doc-footer .eyebrow { color: #7b9389; }
+.doc-footer h2 { margin: 7px 0 5px; font-size: 23px; }
+.doc-footer p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.75; }
+.doc-footer dl { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px 20px; margin: 0; }
+.doc-footer dl div { min-width: 76px; }
+.doc-footer dt { color: var(--muted); font-size: 10px; letter-spacing: .04em; }
+.doc-footer dd { margin: 2px 0 0; color: var(--ink); font-size: 11.5px; font-weight: 600; }
+.doc-footer__edit { grid-column: 1 / -1; padding-top: 14px; border-top: 1px solid rgba(174, 191, 180, .55); font-size: 11.5px; color: var(--muted); }
+
+/* ---------- 浮动提示 ---------- */
+.toast {
+  position: fixed; left: 50%; bottom: 24px; z-index: 200; max-width: calc(100vw - 32px);
+  padding: 11px 18px; border: 1px solid rgba(255, 255, 255, .16); border-radius: 999px;
+  color: #fffdf7; background: #12332e; box-shadow: 0 12px 34px rgba(11, 35, 31, .3);
+  font-size: 12.5px; line-height: 1.5; text-align: center;
+  opacity: 0; pointer-events: none; transform: translate(-50%, 12px);
+  transition: opacity .2s ease, transform .2s ease;
+}
+.toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 1120px) {
+  .cover { padding: 55px 50px 30px; gap: 26px 34px; }
+  .content { padding: 35px 42px 46px 39px; }
+  .toc { padding-left: 26px; padding-right: 15px; }
+  .doc-footer { padding-right: 42px; padding-left: 39px; }
+  .doc-layout { grid-template-columns: 206px minmax(0, 1fr); }
+  .arch { gap: 4px; padding: 14px 11px; }
+  .arch__arrow { min-width: 56px; }
+  .arch__node { padding: 11px 10px; }
+}
+@media (max-width: 900px) {
+  .cover { grid-template-columns: 1fr; grid-template-areas: "copy" "visual" "meta"; padding-bottom: 27px; }
+  .cover__visual { justify-self: start; max-width: 360px; }
+  .cover h1 { font-size: clamp(48px, 9vw, 75px); }
+  .cover__meta { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 7px; }
+  .doc-layout { display: block; }
+  .toc {
+    position: static; max-height: none; overflow: visible; padding: 24px 30px 20px;
+    border-right: 0; border-bottom: 1px solid var(--line);
+  }
+  .toc h2 { margin-bottom: 10px; font-size: 21px; }
+  .toc ol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 13px; }
+  .toc a { padding: 6px 8px; }
+  .toc__note { margin-top: 12px; padding-top: 9px; }
+  .content { padding: 30px 32px 42px; }
+  .doc-footer { padding: 27px 32px; }
+  .arch { grid-template-columns: minmax(105px, 1fr) auto minmax(125px, 1fr) auto minmax(112px, 1fr); }
+  .arch__arrow span { white-space: normal; }
+}
+@media (max-width: 650px) {
+  body { font-size: 15px; }
+  .toolbar__inner { align-items: center; padding: 8px 13px; gap: 10px; }
+  .toolbar__brand { display: none; }
+  .toolbar__mark { width: 34px; height: 34px; flex-basis: 34px; }
+  .toolbar__actions { width: 100%; gap: 5px; flex-wrap: nowrap; justify-content: center; }
+  .mode-label { display: none; }
+  .tool-btn { padding: 7px 9px; font-size: 11.5px; }
+  .page { padding: 10px 10px 37px; }
+  .paper { border-radius: 20px; }
+  .cover { padding: 35px 24px 23px; border-radius: 20px 20px 0 0; gap: 21px; }
+  .cover h1 { margin-top: 18px; font-size: clamp(42px, 13vw, 61px); letter-spacing: -.055em; }
+  .cover__lead { font-size: 15px; }
+  .cover__statement { font-size: 13px; margin-top: 21px; }
+  .cover__visual { max-width: 315px; }
+  .gallery-demo { padding: 13px 12px 12px; border-radius: 18px; }
+  .cover__meta { grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: 13px; }
+  .cover__meta > div { padding: 10px 11px; }
+  .cover__meta > div:last-child { grid-column: 1 / -1; }
+  .cover__meta dd { font-size: 12px; }
+  .toc { padding: 21px 20px 17px; }
+  .toc ol { grid-template-columns: 1fr; }
+  .content { padding: 25px 20px 34px; }
+  .edit-guide { margin-bottom: 26px; padding: 11px 12px; font-size: 12px; }
+  .section-heading { gap: 10px; margin-bottom: 14px; }
+  .section-index { margin-top: 6px; padding: 4px 6px; font-size: 9px; }
+  .section-heading .eyebrow { font-size: 8.5px; }
+  h2 { font-size: 26px; }
+  h3 { margin-top: 24px; font-size: 16px; }
+  .lead { font-size: 16px; }
+  .principle-grid, .scope-columns { grid-template-columns: 1fr; }
+  .status-card-grid { grid-template-columns: 1fr; }
+  .arch { display: flex; flex-direction: column; gap: 7px; padding: 13px; }
+  .arch__node { flex: none; }
+  .arch__arrow { flex-direction: row; gap: 7px; min-height: 22px; padding: 0 4px; }
+  .arch__arrow::after { content: "↓"; font-size: 18px; }
+  .arch__targets { flex-direction: row; flex-wrap: wrap; }
+  .arch__target { flex: 1 1 88px; white-space: normal; }
+  .state-arrow { display: none; }
+  .state-node { flex-basis: calc(50% - 5px); min-width: 0; }
+  .doc-footer { display: block; padding: 24px 21px 24px; border-radius: 0 0 20px 20px; }
+  .doc-footer dl { justify-content: flex-start; margin-top: 14px; }
+  .doc-footer dt { text-align: left; }
+  .doc-footer h2 { font-size: 21px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+}
+
+/* ---------- 打印 / 另存 PDF ---------- */
+@page { size: A4; margin: 14mm 13mm 15mm; }
+@media print {
+  html { scroll-behavior: auto; }
+  body {
+    background: #fff !important; background-image: none !important;
+    color: #172622; font-size: 9.6pt; line-height: 1.68;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .toolbar, .toast, .skip-link, .no-print, .noscript-note { display: none !important; }
+  .page { max-width: none; margin: 0; padding: 0; }
+  .paper { border: 0; border-radius: 0; box-shadow: none; background: #fff; }
+  .cover {
+    min-height: auto; padding: 15mm 13mm 11mm; margin-bottom: 8mm;
+    border-radius: 0; gap: 8mm 10mm; page-break-after: avoid; break-after: avoid;
+  }
+  .cover::before, .cover::after { display: none; }
+  .cover h1 { font-size: 45pt; margin: 6mm 0 4mm; }
+  .cover__lead { font-size: 12pt; }
+  .cover__statement { font-size: 9.5pt; margin-top: 6mm; }
+  .cover__visual { max-width: 72mm; }
+  .gallery-demo { padding: 3mm; border-radius: 5mm; transform: none; }
+  .cover__meta { margin-top: 7mm; }
+  .cover__meta > div { padding: 2.4mm 3mm; }
+  .cover__meta dt { font-size: 7.5pt; }
+  .cover__meta dd { font-size: 9pt; }
+  .doc-layout { display: block; }
+  .toc {
+    position: static; max-height: none; overflow: visible; padding: 0 0 7mm; margin: 0 0 8mm;
+    border-right: 0; border-bottom: 1px solid #cbd8d0; page-break-after: always; break-after: page;
+  }
+  .toc h2 { font-size: 23pt; margin-bottom: 5mm; }
+  .toc ol { display: grid; grid-template-columns: 1fr 1fr; gap: 1mm 8mm; }
+  .toc a { padding: 1.6mm 2mm; color: #263b35; font-size: 10pt; }
+  .toc a span { color: #647a71; }
+  .toc a.is-active { background: transparent; color: #263b35; }
+  .toc a.is-active span { color: #647a71; }
+  .toc__note { display: none; }
+  .content { padding: 0; }
+  section { padding-bottom: 6mm; margin-bottom: 1mm; border-bottom: 1px solid #d8e0da; scroll-margin-top: 0; }
+  section:last-of-type { padding-bottom: 2mm; }
+  .section-heading { margin-top: 0; break-after: avoid; page-break-after: avoid; }
+  h2 { font-size: 22pt; }
+  h3, h4 { break-after: avoid; page-break-after: avoid; }
+  p { orphans: 3; widows: 3; }
+  .lead { font-size: 11pt; }
+  .principle-grid, .status-card-grid { grid-template-columns: repeat(2, 1fr); }
+  .principle-grid { grid-template-columns: 1fr 1fr; }
+  .principle, .status-card, .state-node, .arch-figure, .callout, .scope-box, .principle-grid { break-inside: avoid; page-break-inside: avoid; }
+  .table-wrap { overflow: visible; border-radius: 2mm; }
+  table { min-width: 0 !important; font-size: 8pt; line-height: 1.55; }
+  thead { display: table-header-group; }
+  tfoot { display: table-footer-group; }
+  tr { break-inside: avoid; page-break-inside: avoid; }
+  th, td { padding: 1.8mm 2mm; }
+  thead th { font-size: 7.8pt; }
+  caption { font-size: 7.5pt; padding: 1.5mm 2mm; }
+  .table-wrap--compact table { min-width: 0; }
+  .arch { grid-template-columns: minmax(24mm, .95fr) auto minmax(30mm, 1.05fr) auto minmax(27mm, .95fr); gap: 1mm; padding: 3mm 2mm; }
+  .arch__node { padding: 2.5mm 2mm; }
+  .arch__arrow { min-width: 15mm; }
+  .arch__arrow span { font-size: 6.8pt; }
+  .arch__target { padding: 1.8mm 2mm; font-size: 7.8pt; }
+  .arch__node strong { font-size: 8.5pt; }
+  .arch__node small { font-size: 6.8pt; }
+  .scope-columns { grid-template-columns: 1fr 1fr; }
+  a { color: inherit; text-decoration: none; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 8pt; background: #123b36; }
+  .doc-footer { display: grid; padding: 7mm 0 0; border-radius: 0; background: transparent; break-inside: avoid; }
+  .doc-footer h2 { font-size: 18pt; }
+  .doc-footer dl { justify-content: flex-end; }
+  .doc-footer__edit { padding-top: 4mm; }
+  .edit-guide { display: none; }
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#report">跳到报告正文</a>
+
+<div class="toolbar" id="toolbar" role="toolbar" aria-label="报告工具栏">
+  <div class="toolbar__inner">
+    <div class="toolbar__brand">
+      <span class="toolbar__mark" aria-hidden="true">IB</span>
+      <div><strong>照片备份 · 需求分析</strong><span>单文件 HTML · 可离线阅读与编辑</span></div>
+    </div>
+    <div class="toolbar__actions">
+      <span class="mode-label" id="modeLabel" role="status" aria-live="polite">阅读模式</span>
+      <button type="button" class="tool-btn" id="editBtn" aria-pressed="false" title="切换正文编辑模式">编辑报告</button>
+      <button type="button" class="tool-btn tool-btn--save" id="saveBtn" title="下载包含当前修改的 HTML 文件（Ctrl + S）">下载 HTML 副本</button>
+      <button type="button" class="tool-btn tool-btn--quiet" id="printBtn" title="打印或另存为 PDF">打印 / PDF</button>
+    </div>
+  </div>
+</div>
+<noscript>
+  <div class="noscript-note">当前浏览器未启用 JavaScript，报告仍可完整阅读；如需在浏览器内直接编辑和下载副本，请启用 JavaScript，或直接编辑本 HTML 源文件。</div>
+</noscript>
+
+<main class="page">
+<article class="paper" id="report" aria-label="照片备份需求分析报告" tabindex="-1">
+
+    <header class="cover" id="top">
+    <div class="cover__copy">
+      <p class="eyebrow">IMAGE &amp; VIDEO BACKUP · PHASE 01</p>
+      <div class="cover__badge">需求基线确认版 <span>v1.0</span></div>
+      <h1>照片备份<span>需求分析报告</span></h1>
+      <p class="cover__lead">Android 相册（图片与视频）备份 App × 后端图集归档与多目录无损备份服务</p>
+      <p class="cover__statement">同一份原文件按图集归档、向多个目录各存一份；<br>蓝绿两色说明是否备齐，有疑惑的名字写进日志。</p>
+    </div>
+
+    <figure class="cover__visual">
+      <div class="gallery-demo" aria-hidden="true">
+        <div class="gallery-demo__bar">
+          <span class="dots"><i></i><i></i><i></i></span>
+          <span>我的相册</span>
+          <span>128 项</span>
+        </div>
+        <div class="mini-grid">
+          <div class="photo-tile photo-tile--green photo-tile--a"><span class="photo-tile__badge">已备份</span></div>
+          <div class="photo-tile photo-tile--green photo-tile--b"><span class="photo-tile__badge">已备份</span></div>
+          <div class="photo-tile photo-tile--blue photo-tile--c"><span class="photo-tile__badge">1/2</span></div>
+          <div class="photo-tile photo-tile--blue photo-tile--d"><span class="photo-tile__badge">未备份</span></div>
+          <div class="photo-tile photo-tile--green photo-tile--e">
+            <span class="photo-tile__badge">已备份</span>
+            <span class="photo-tile__play">▶</span>
+            <span class="photo-tile__duration">00:24</span>
+          </div>
+          <div class="photo-tile photo-tile--blue photo-tile--f">
+            <span class="photo-tile__badge">未备份</span>
+            <span class="photo-tile__progress"><i></i></span>
+          </div>
+        </div>
+        <div class="demo-legend">
+          <span><i class="dot dot--green"></i>绿色 · 已备份</span>
+          <span><i class="dot dot--blue"></i>蓝色 · 未备份</span>
+          <span class="demo-legend__note">1/2、上传中或失败仍为蓝色；是否存在疑点看每次备份日志。</span>
+        </div>
+      </div>
+      <figcaption>两色边框 + 每次日志 · 概念示意 · 非视觉定稿</figcaption>
+    </figure>
+
+    <dl class="cover__meta">
+      <div><dt>文档编号</dt><dd>IB-REQ-001</dd></div>
+      <div><dt>版本</dt><dd>v1.0 <small>定稿</small></dd></div>
+      <div><dt>修订日期</dt><dd>2026-12-19</dd></div>
+      <div><dt>阶段</dt><dd>第一阶段 <small>需求分析</small></dd></div>
+      <div><dt>状态</dt><dd>已定稿 <small>需求基线已确认</small></dd></div>
+    </dl>
+  </header>
+
+  <div class="doc-layout">
+    <nav class="toc" aria-label="报告目录">
+      <p class="toc__label">CONTENTS</p>
+      <h2>目录</h2>
+      <ol>
+        <li><a href="#summary"><span>01</span>摘要与范围</a></li>
+        <li><a href="#context"><span>02</span>背景、角色与场景</a></li>
+        <li><a href="#app"><span>03</span>App 功能需求</a></li>
+        <li><a href="#backend"><span>04</span>后端功能需求</a></li>
+        <li><a href="#rules"><span>05</span>状态、日志与业务规则</a></li>
+        <li><a href="#data"><span>06</span>概念数据与存储边界</a></li>
+        <li><a href="#quality"><span>07</span>非功能需求</a></li>
+        <li><a href="#acceptance"><span>08</span>验收场景</a></li>
+        <li><a href="#risks"><span>09</span>假设、风险与范围边界</a></li>
+        <li><a href="#decisions"><span>10</span>决策记录与最终基线</a></li>
+        <li><a href="#next"><span>11</span>后续阶段与评审记录</a></li>
+      </ol>
+      <p class="toc__note">阅读提示：第 01 节看最终基线，第 05 节看状态与日志，第 10 节看全部决策关闭记录。</p>
+    </nav>
+
+    <div class="content">
+
+      <aside class="edit-guide no-print" aria-label="报告编辑说明">
+        <span class="edit-guide__icon" aria-hidden="true">✎</span>
+        <div>
+          <strong>这份报告可以直接修改</strong>
+          <p>点击页首“编辑报告”，即可修改正文、表格和评审记录；改完请点击“下载 HTML 副本”保存。浏览器通常不会直接覆盖已打开的原文件，下载后的副本仍可继续编辑。</p>
+        </div>
+      </aside>
+
+      <!-- ============================================================ 01 -->
+      <section id="summary" aria-labelledby="summary-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">01</span>
+          <div><p class="eyebrow">OVERVIEW</p><h2 id="summary-title">摘要与范围</h2></div>
+        </header>
+
+        <p class="lead">产品要可靠备份手机相册里的图片与视频原文件：按图集归档、向多个后端目录各存一份，用蓝绿两色告诉用户是否全部备份完成；任何可能没有备齐的情况，都要在每一次备份的日志里说清楚。</p>
+
+        <div class="principle-grid">
+          <div class="principle">
+            <span class="principle__num">PRINCIPLE 01</span>
+            <h3>原文件，无损归档</h3>
+            <p>图片和视频都上传原始文件字节：不压缩、不转码、不缩放、不改格式、不去除 EXIF 或其他元数据，也不改文件名。每个图集在每个目标中有对应文件夹。</p>
+          </div>
+          <div class="principle">
+            <span class="principle__num">PRINCIPLE 02</span>
+            <h3>校验之后，才算成功</h3>
+            <p>收到请求、上传进度到 100% 或 HTTP 成功都不算完成。只有正式文件完整落盘、大小与摘要和原文件一致，并持久记录了“已校验”，才计入成功。</p>
+          </div>
+          <div class="principle">
+            <span class="principle__num">PRINCIPLE 03</span>
+            <h3>上传一次，多份落盘</h3>
+            <p>每个待备份的媒体只从手机上传一份原文件，由后端并行写入全部启用目录，并分别校验、记录和重试。一个目录失败，不撤销其他已经成功的副本。</p>
+          </div>
+          <div class="principle">
+            <span class="principle__num">PRINCIPLE 04</span>
+            <h3>蓝绿两色，日志解释疑点</h3>
+            <p>绿色＝全部启用目录已校验；其余情况一律蓝色，不新增第三种状态边框。部分目录成功、失败或其他异常，在每次备份的日志中列出有疑惑的图片／视频名称与提示。</p>
+          </div>
+        </div>
+
+        <div class="callout">
+          <span class="callout__title">本阶段交付到哪一步</span>
+          <p>本阶段只产出需求分析报告：明确业务口径、日志、验收方法与全部决策记录。不编写 App 或后端功能代码，不生成 APK，不部署服务，也不实现后端配置页面或定时任务。</p>
+        </div>
+
+        <h3>v1.0 最终需求基线</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 1 · 全部需求补充、决策与验收口径已确认，可进入技术设计</caption>
+            <thead><tr><th scope="col">主题</th><th scope="col">v1.0 口径</th><th scope="col">状态</th></tr></thead>
+            <tbody>
+              <tr><td><strong>备份对象</strong></td><td>系统相册可读的图片与视频；上传原始字节，格式、扩展名、文件名与元数据不改变，不转码。</td><td><span class="tag tag--ok">已确认</span></td></tr>
+              <tr><td><strong>图集归档</strong></td><td>每个图集在各目标下有对应文件夹，数据保存在所属图集；图集名唯一，不按设备分层，不改默认文件名。</td><td><span class="tag tag--ok">已确认 N-05</span></td></tr>
+              <tr><td><strong>多目录</strong></td><td>App 只上传一份原文件；后端并行写入全部启用目录，逐目录校验、记录与重试。</td><td><span class="tag tag--ok">已确认 D-02</span></td></tr>
+              <tr><td><strong>成功判定</strong></td><td>目标目录存在完整正式文件，大小/摘要和原文件一致，并已持久记录“已校验”。</td><td><span class="tag tag--ok">已确认</span></td></tr>
+              <tr><td><strong>边框两色</strong></td><td>绿色＝已备份（全部启用目录已校验）；蓝色＝未备份（含完全没有、部分完成、上传中或失败）。有疑惑的名称与提示只写入日志。</td><td><span class="tag tag--ok">已确认 D-01、N-04</span></td></tr>
+              <tr><td><strong>备份触发</strong></td><td>进入对应图集后逐项点选，或输入数量 n 自动处理当前图集未备份项（蓝色，含部分完成项）：n 大于未备份数量时全部处理，否则处理 n 项。按媒体创建时间戳从早到晚选取，图片与视频各计 1 项。不自动后台备份新媒体。</td><td><span class="tag tag--ok">已确认 N-01、N-07</span></td></tr>
+              <tr><td><strong>旧文件补齐</strong></td><td>App 设置开关并选择年月日时为起点；后端从该时刻持续补齐直到完成。完成后该时间与开关失效，需重新修改时间才再次生效；未完成前关闭则不补。</td><td><span class="tag tag--ok">已确认 N-03</span></td></tr>
+              <tr><td><strong>备份日志</strong></td><td>每次备份生成一条简明日志：只显示成功数量（仅计全部启用目录已校验的绿色媒体）、有疑惑的图片／视频名称、其他注意提示。日志永久保留，支持单条与批量删除；删除日志不影响备份状态与文件。</td><td><span class="tag tag--ok">已确认 N-04、N-08</span></td></tr>
+              <tr><td><strong>网络与部署</strong></td><td>当前只面向同一局域网；App 可配置服务器 IP 或域名及端口，后端保留监听配置能力；只按单手机处理，不做多设备管理。</td><td><span class="tag tag--ok">已确认</span></td></tr>
+              <tr><td><strong>后端配置</strong></td><td>后端设置集中到一个 HTML，修改时打开该页即可；不额外构建前后端分离的管理系统。</td><td><span class="tag tag--ok">已确认 D-06</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout--warm">
+          <span class="callout__title">v1.0：需求基线已定稿，没有待确认需求</span>
+          <p>D-01～D-07 与 N-01～N-08 均已获得用户回复并关闭，详见第 10 节。N-07 确认按创建时间戳从早到晚选择且计入视频；N-08 确认成功数量只计绿色媒体，日志永久保留并支持删除／批量删除。下一阶段为技术设计，不改变本版已确认的产品口径。</p>
+        </div>
+      </section>
+
+      <!-- ============================================================ 02 -->
+      <section id="context" aria-labelledby="context-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">02</span>
+          <div><p class="eyebrow">CONTEXT &amp; SCENARIOS</p><h2 id="context-title">背景、角色与场景</h2></div>
+        </header>
+
+        <h3>2.1 本版要解决的问题</h3>
+        <p>手机相册中的数据不只有图片，也有视频；它们可能属于相机、截图、录屏、社交应用等不同图集。用户只需要按熟悉的方式浏览和选择，但备份系统必须把对应关系完整保留下来。</p>
+        <ul>
+          <li><strong>归档要可对应：</strong>手机里的每个图集在后端每个备份目录下都有相应文件夹；文件仍用原来的名字，不把哈希、时间或设备编号拼进文件名。</li>
+          <li><strong>数据要无损：</strong>图片和视频的文件内容、格式、扩展名及相关元数据均不能在上传、转发、落盘过程中被改变；不能为了“省空间”而压缩或转码。</li>
+          <li><strong>状态要可信而简洁：</strong>只有所有启用目录都校验成功才是绿色；部分成功也仍属蓝色。用户日志只列成功数量、有疑惑的图片／视频名称和其他提示，不堆砌技术明细。</li>
+          <li><strong>自动化要有边界：</strong>不自动扫描并备份手机新媒体；只保留逐项手动选择、按当前图集数量自动选择和定时补齐旧文件。手动发起的上传除系统回收或用户手动停止外持续进行。</li>
+        </ul>
+
+        <h3>2.2 角色与职责</h3>
+        <div class="table-wrap table-wrap--compact" tabindex="0">
+          <table>
+            <caption>表 2 · 当前按单个手机使用者与单个后端实例设计；两类角色通常为同一人</caption>
+            <thead><tr><th scope="col">角色</th><th scope="col">主要目标</th><th scope="col">在系统中的职责</th></tr></thead>
+            <tbody>
+              <tr><td><strong>手机使用者</strong></td><td>无损备份自己的图片与视频，知道哪些已备齐。</td><td>授予相册读取权限；浏览、逐项选择或输入数量；查看蓝绿状态、进度与日志摘要；设置服务器地址、旧文件补齐开关与时间。</td></tr>
+              <tr><td><strong>后端管理员</strong></td><td>让文件按图集可靠落到正确目录。</td><td>打开后端单个 HTML 配置页维护监听地址/端口、备份目录、访问口令等；查看健康状态和日志，处理目录、空间及计划任务异常。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="micro">范围说明：当前只处理一个 App 客户端，不提供设备列表、设备分组、多用户或跨设备去重。管理员与手机使用者可以是同一个人；不把“多设备同时备份”作为 v1 能力。</p>
+
+        <h3>2.3 典型使用场景</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 3 · v1.0 场景；不自动备份手机新媒体，但手动发起的上传可在后台持续</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">场景</th><th scope="col">用户期望</th><th scope="col">范围</th></tr></thead>
+            <tbody>
+              <tr><td class="col-id">US-01</td><td><strong>首次授权</strong></td><td>清楚应用只能读取获准的图片与视频；拒绝、只允许部分照片或撤销权限时，不把未读到的数据当成未备份。</td><td><span class="tag tag--p0">当前</span></td></tr>
+              <tr><td class="col-id">US-02</td><td><strong>浏览混合相册</strong></td><td>在一个时间线中看图片和视频缩略图；视频有播放标记与时长；一眼区分绿色已备份、蓝色未备份。</td><td><span class="tag tag--p0">当前</span></td></tr>
+              <tr><td class="col-id">US-03</td><td><strong>在图集内选择并备份</strong></td><td>进入对应图集后逐项点选，或输入数量 n 自动处理该图集的未备份项：按创建时间戳从早到晚选取，图片和视频各计 1 项；n 大于未备份数量时全部处理，否则处理 n 项。开始前知道实际会处理哪些数据、总大小和目录。</td><td><span class="tag tag--p0">当前</span></td></tr>
+              <tr><td class="col-id">US-04</td><td><strong>按图集归档</strong></td><td>Camera 的图片和视频进各目标下的 Camera 文件夹，Screenshots 进 Screenshots；文件名和格式不被更改。</td><td><span class="tag tag--p0">当前</span></td></tr>
+              <tr><td class="col-id">US-05</td><td><strong>多目录部分失败</strong></td><td>三个目录只成功两个时仍显示蓝色，详情显示 <code>2/3</code>，日志在“有疑惑”中列出该图片名与提示；修复后只重试该目录。</td><td><span class="tag tag--p0">当前</span></td></tr>
+              <tr><td class="col-id">US-06</td><td><strong>上传持续与暂停</strong></td><td>手动发起后，切页面、切后台、锁屏时保持上传；只有系统回收或用户手动停止会使上传暂停，之后可恢复且不产生损坏文件。</td><td><span class="tag tag--p0">当前</span></td></tr>
+              <tr><td class="col-id">US-07</td><td><strong>旧文件补齐到完成</strong></td><td>用户在新增或重新启用目录后设置开关与年月日时起点；后端从起点持续补齐旧文件直到完成。完成后时间与开关失效，须重新改时间才生效。</td><td><span class="tag tag--p0">当前</span></td></tr>
+              <tr><td class="col-id">US-08</td><td><strong>管理配置与查日志</strong></td><td>管理员打开一个后端 HTML 完成所有后端设置；每次备份的日志只显示成功数量（只计绿色）、有疑惑的媒体名称和其他注意事项。日志永久保留，可单条或批量删除。</td><td><span class="tag tag--p0">当前</span></td></tr>
+              <tr><td class="col-id">US-09</td><td><strong>编辑产生新图片</strong></td><td>在手机相册里编辑图片会生成一个新名称的文件；它按普通新图片备份，原图仍是原来的数据，不需要识别版本关系或额外提醒。</td><td><span class="tag tag--p0">当前</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>2.4 术语</h3>
+        <div class="table-wrap table-wrap--compact" tabindex="0">
+          <table>
+            <caption>表 4 · 本报告统一使用的业务术语</caption>
+            <thead><tr><th scope="col">术语</th><th scope="col">在本报告中的含义</th></tr></thead>
+            <tbody>
+              <tr><td><strong>备份目标（目录）</strong></td><td>后端管理员配置的一个服务器端可写根目录，是一份数据要落到的位置；不是手机上的文件夹，也不由 App 指定绝对路径。</td></tr>
+              <tr><td><strong>图集</strong></td><td>手机系统相册中的分类（如 Camera、Screenshots、录屏），名称唯一。备份时在每个目标下直接对应同名文件夹；不以设备或内容哈希再分层。</td></tr>
+              <tr><td><strong>副本（Replica）</strong></td><td>某个媒体在一个目标目录中的那一份备份，以及它的进度、校验结果、错误与最近确认时间。</td></tr>
+              <tr><td><strong>内容指纹</strong></td><td>按完整文件字节计算的 SHA-256，并同时记录文件大小；用于完整性校验、幂等与冲突防护，不拼入文件名，也不用于推断编辑关系。</td></tr>
+              <tr><td><strong>已校验</strong></td><td>正式文件已完整落盘，大小与摘要和原文件一致，结果已写入服务端持久记录。只有这种副本计入绿色条件。</td></tr>
+              <tr><td><strong>旧文件补齐（Backfill）</strong></td><td>新增或重新启用目录后，后端从用户选定的年月日时起，把已经保存的旧文件复制到缺失目录，持续到全部完成。完成后该时间与开关自动失效，重新修改时间才再次生效。</td></tr>
+              <tr><td><strong>备份日志</strong></td><td>每次备份操作生成的简明结果，只面向用户显示：成功数量、有疑惑的图片／视频名称、其他需要用户注意的提示。它不充当技术调试明细。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ============================================================ 03 -->
+      <section id="app" aria-labelledby="app-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">03</span>
+          <div><p class="eyebrow">ANDROID APP</p><h2 id="app-title">App 功能需求</h2></div>
+        </header>
+
+        <p>App 仍是一个带备份状态的相册，但浏览对象扩展为<strong>图片与视频</strong>。建议保留四个区域：相册主页（图片/视频缩略图、两色边框、选择）、媒体详情与预览（原图/视频、图集与各目录结果）、任务结果（进度、重试、日志摘要）、设置（服务器、旧文件补齐开关与时间、权限说明）。本版只做手动逐项选择与数量输入，不自动发现新照片并发起备份。</p>
+
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 5 · App 功能需求（FR-A）</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">优先级</th><th scope="col">需求与验收含义</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="col-id">FR-A01</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>媒体权限与读取范围。</strong>仅通过系统媒体库读取当前获准访问的<strong>图片与视频</strong>，不遍历任意目录。分别处理“允许全部”“仅选择部分照片”“拒绝/撤销授权”等系统结果；部分授权时提示当前只展示已授权范围，不推断未授权数据的状态。没有权限时不得上传。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A02</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>图片与视频混合相册。</strong>按拍摄时间倒序显示可读媒体，时间缺失时用添加时间；图片显示缩略图，视频显示缩略图（或可识别占位）、播放标记与时长，不因生成缩略图而改动原文件。缩略图懒加载、分页；刷新时反映新增、删除、修改。提供空相册、无权限、加载失败与部分授权状态，未加载完成不得断言“未备份”。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A03</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>预览与详情。</strong>图片可查看大图，视频可播放预览；显示原始文件名、所属图集、媒体类型、时长（视频）、大小与格式。详情还列出每个启用目录的备份结果、最近确认时间和日志提醒。播放、缩放或查看详情只读取原文件，不改变本地文件，也不作为压缩上传的依据。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A04</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>两色边框、图例与无障碍。</strong>缩略图边框<strong>只使用绿色和蓝色</strong>：绿色＝全部启用目录已校验（已备份）；蓝色＝未全部完成（未备份，包括 <code>k=0</code> 或部分成功、上传中、失败）。以图标、短文字或 <code>k/n</code> 补充，不能让颜色成为唯一线索；选中和进度不得遮盖边框。未同步/加载中显示中性占位，不提前变绿；只有服务端确认全部已校验才变绿。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A05</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>进入图集后的逐项手动选择。</strong>用户先进入对应图集，像图库一样逐张点击选择或取消，可依次累计多张图片／视频；显示已选数量与总大小。打开 App、授权或保存设置都不自动上传，也不在整个手机范围提供“一键备份所有”。按当前图集数量自动选择见 FR-A06。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A06</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>按当前图集数量自动备份未备份项。</strong>进入某个图集后输入正整数 <code>n</code>，系统只在该图集的未备份项（蓝色：完全没有副本或尚未全部校验，含部分目录已成功的项）中自动选择，不跨图集。若 <code>n</code> 大于该图集未备份数量，则处理当前图集全部未备份项；否则处理 <code>n</code> 项。未备份数为 0 时提示且不创建任务。所有图片与视频都计为候选、各占 1 项；在同一图集内按媒体被创建的时间戳<strong>从早到晚（从前往后）</strong>选取：<code>n ≥</code> 未备份数时处理全部未备份项，否则取最早的 n 项。开始前显示实际将处理的媒体、数量与总大小；本次处理后停止，不自动循环或扫描新媒体。部分目录已成功的项只补缺失副本，不重写成功副本。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A07</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>无损传输与持续上传。</strong>每个待备份媒体只上传一份原始文件，图片和视频均按原始字节读取并流式传输；不转码、不压缩、不改格式、不改名，大视频不得整段读入内存。手动发起后，切换页面、切到后台、锁屏等情况保持上传；只有<strong>系统回收</strong>或<strong>用户手动停止</strong>会使上传暂停。手动停止后由用户继续；系统回收后保留任务与断点，重新进入 App 时自动恢复或续传。网络暂断可按同一任务续传，不要求重新选择。当前仍不自动扫描并备份手机新媒体；任何暂停或中断都不能把半成品计为已校验。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A08</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>进度、暂停、结果与重试。</strong>逐项显示排队、上传中、已暂停、各目录进度、已校验／未完成、失败与可读原因，并提供手动停止与继续。除系统回收和手动停止外不得无故暂停。仅当全部启用目录已校验才变绿；部分成功仍为蓝色并显示 <code>k/n</code>，同时提示“有目录未完成，详见日志”。重试只处理失败／缺失副本，不重传成功目录；每次用户重试作为新操作生成日志。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A09</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>简明备份日志。</strong>每次备份后生成并显示日志，<strong>只向用户展示三类内容</strong>：本次成功备份的数量、有疑惑的图片／视频原始名称、其他需要用户注意的提示。<strong>成功数量只统计全部启用目录已校验（绿色）的媒体</strong>；只完成部分目录或失败的媒体只列入“有疑惑”，不靠日志把状态写绿。不向用户展示哈希、目录结果矩阵、内部错误码等技术明细；技术诊断日志另行保存在后端，不混入此日志。<strong>日志永久保留</strong>，系统不自动清理；提供单条删除与多选批量删除，删除前确认，删除日志不改变任何绿蓝状态、副本记录或已备份文件。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A10</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>服务器连接。</strong>设置页可填写并保存服务器 IP 或域名及端口（如 <code>192.168.1.20:8080</code> 或 <code>backup.example.lan:8443</code>），支持测试连通性、修改与清除；当前只在同一局域网使用，不硬编码地址。保留单客户端访问令牌校验：可在设置页录入/更换，凭据存于应用私有安全存储，不明文回显；失效或地址错误给出不同提示，不做多设备注册或设备列表。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A11</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>本地状态与同步。</strong>应用私有存储保存“图集＋原始文件名＋内容指纹”的状态、各目录确认结果与时间；回到前台、任务结束或手动刷新时向服务器同步。离线时显示“上次确认”及时间，不把排队／上传中当已备份。没有设备 ID 也可在重装、清缓存后按上述信息恢复状态。在相册里编辑图片会生成不同文件名的新图片，它作为普通新数据从蓝色开始，不推断与旧图的版本关系。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-A12</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>旧文件补齐：一次性起点，持续到完成。</strong>App 设置提供一个开关与一个<strong>年月日时</strong>选择。开关打开并设置时间后，后端从该时刻起持续把旧文件补齐到新增/重新启用的目录，直到全部完成；完成后该时间与开关<strong>自动失效</strong>，必须重新修改时间才会再次生效，单独再次打开开关不会复活旧计划。关闭开关则不补齐旧文件。App 显示“待开始／进行中／已完成（已失效）／失败或暂停”等状态；补齐由服务器执行，不要求 App 在线。到点时服务器若关机，视为已过起点，在服务恢复且开关仍有效时继续；具体恢复时机见 10.2。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout--warm">
+          <span class="callout__title">本版明确移除的旧设计</span>
+          <p>不再设计“自动发现并备份手机新媒体”入口、琥珀色等第三种状态边框、给文件名追加哈希或用设备目录区分数据。手动发起的上传在后台持续，不等于自动备份新媒体；旧文件补齐只针对已有备份，完成后时间与开关自动失效。</p>
+        </div>
+      </section>
+
+      <!-- ============================================================ 04 -->
+      <section id="backend" aria-labelledby="backend-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">04</span>
+          <div><p class="eyebrow">BACKEND SERVICE</p><h2 id="backend-title">后端功能需求</h2></div>
+        </header>
+
+        <p>后端接收 App 上传的一份媒体原文件，识别所属图集，在每个启用的备份目录下写入对应图集文件夹，并并行执行各目录副本。它还需每次生成简明日志、维护可信状态，并在用户设定的年月日时起点之后，持续把后端已有的旧文件补齐到新增或重新启用的目录，直到完成并让计划自动失效。</p>
+
+        <figure class="arch-figure">
+          <div class="arch" role="img" aria-label="Android App 从手机相册读取获准的图片与视频，把每个原文件上传一次到后端服务；后端按图集归档，向多个备份目录并行写入并分别校验，同时写日志。">
+            <div class="arch__node"><span class="arch__kicker">PHONE</span><strong>Android App</strong><small>获准的图片与视频 · 逐项或按数量选择</small></div>
+            <div class="arch__arrow"><span>每个原文件上传一次</span></div>
+            <div class="arch__node arch__node--dark"><span class="arch__kicker">SERVER</span><strong>后端服务</strong><small>按图集归档 · 多目录扇出 · 校验 · 日志 · 定时补齐</small></div>
+            <div class="arch__arrow"><span>服务端多路径写入</span></div>
+            <div class="arch__targets">
+              <div class="arch__target">备份目录 A<small>图集文件夹／原文件名</small></div>
+              <div class="arch__target">备份目录 B<small>图集文件夹／原文件名</small></div>
+              <div class="arch__target">备份目录 C<small>图集文件夹／原文件名</small></div>
+            </div>
+          </div>
+          <figcaption>图 1 · 已确认链路（原 D-02）：App 每个媒体只上传一次，后端并行写入全部启用目录；App 不直接写服务器路径，也不做转码或改名。补齐从用户选定的年月日时起持续到完成，随后时间与开关失效。</figcaption>
+        </figure>
+
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 6 · 后端功能需求（FR-B）</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">优先级</th><th scope="col">需求与验收含义</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="col-id">FR-B01</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>备份目标配置与校验。</strong>管理员可配置 1～N 个备份目录，每个目录有稳定 ID、显示名、服务器路径和启用状态。启用前检查目录存在、可写、可用空间、重复路径或互相包含等；根目录由管理员在后端配置页选择，App 只显示目录别名与状态，不提交宿主机路径。修改配置不得中断其他目录正在进行的写入。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B02</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>单客户端认证与流式接收。</strong>只接受已认证的单个 App 客户端；不维护设备 ID、设备列表或多用户权限。按配置限制媒体类型、单文件大小与并发，以流式或受控暂存方式接收图片和视频，内存占用不随大视频无限增长；校验大小、摘要与声明一致。未认证、超限、无效、损坏或声明与实际不一致的请求应拒绝并清理临时数据。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B03</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>对象身份与幂等。</strong>以“所属图集＋原始文件名”定位备份对象，以 SHA-256 与文件大小验证内容。同一对象重复提交（超时重试、连点、断点续传）应幂等：已有已校验副本不重复生成，只补缺失目录；文件名不同而内容相同的数据按独立文件保存。在手机相册里编辑图片会产生不同文件名的新文件，按普通新图片独立备份，不要求识别版本关系。若异常出现同图集同文件名但内容摘要不同，不得覆盖已有文件，应拒绝该次写入、把对象列入日志的“有疑惑”并等待处理。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B04</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>多目录并行扇出。</strong>为每个备份任务在全部启用目标上创建副本子任务并行执行，至少允许两个目录同时写入，并发上限可配置。每个目标独立成功或失败；一个目录失败不撤销其他已校验副本，不把整个任务标为全部成功；修复后只重试失败/缺失目录。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B05</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>无损落盘并校验。</strong>在目标存储的隔离暂存位置写入未完成文件，完整写入、关闭并校验 SHA-256 与大小后，再转入正式路径并持久记录“已校验”。最终文件字节、格式、扩展名与原始文件名不变，不压缩、不转码、不追加指纹后缀。临时或残缺文件不计成功、不得出现在正式完成清单；同名异内容异常冲突时不得覆盖已有文件。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B06</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>权威状态与复核。</strong>按“图集、原始文件名、目标”持久记录状态、已校验大小／摘要、相对路径、尝试次数、最近确认时间与最后错误。对 App 返回每目标结果与聚合结果；仅全部启用目录已校验时为已备份。支持批量查询与单个媒体复核；复核发现缺失或摘要不一致时必须撤销该副本的“已校验”，使聚合按规则变蓝，并生成相应日志。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B07</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>任务持久化与恢复。</strong>在向 App 确认受理前持久化任务与副本意图，用幂等键抵御重复提交；支持较大的视频传输及中断后的恢复/重试。服务重启后恢复或重新排队未完成任务，已完成副本不重写、不重复；临时文件与残留分段在恢复时可识别、清理或续传。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B08</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>按图集建立目录。</strong>当前系统图集名称唯一。每次上传必须携带所属图集信息；后端在每个启用目标下直接建立对应文件夹，并把媒体存入该文件夹。目录结构不按设备分层，不把指纹拼入文件名，也不更改默认媒体名称。若图集名在后端文件系统非法或被系统保留，应拒绝并提示管理员处理，不静默改名、合并或改写媒体名。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B09</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>编辑产生的新图片按新对象处理。</strong>用户在手机相册中编辑图片会生成一个名称不同的新文件；后端按普通新图片独立备份，旧图仍是原来的备份对象，不覆盖也不删除。无需识别它由哪张图编辑而来，不建立版本链，不划分版本子目录，也不要求写“状态变化”特殊日志。若发生同图集同名称但内容不同的异常冲突，按 B03 拒绝、列入日志，不覆盖已有文件。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B10</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>每次备份生成简明日志。</strong>每次用户发起的备份（逐项、按数量、手动重试）以及每轮旧文件补齐执行都生成一份日志。日志面向用户<strong>只显示</strong>三类内容：本次成功备份的数量、有疑惑的图片／视频文件名、其他需要用户注意的提示；有疑惑时附一句可读原因。<strong>成功数量只统计全部启用目录已校验（绿色）的媒体</strong>，未备齐者只列入名字清单；完全成功的文件名不必逐个列出。不显示哈希、大小、目录矩阵、内部错误码或堆栈。后端运维诊断信息单独记录，不混入用户日志。<strong>日志永久保留</strong>：无自动过期或清理，必须提供单条删除与批量删除能力，删除前确认；删除日志不影响备份状态、副本记录或文件。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B11</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>旧文件补齐从起点持续到完成。</strong>后端持久保存 App 设置的开关与<strong>年月日时起点</strong>。到起点后，只要开关仍有效，就对新增或重新启用且缺旧副本的目标，从后端已有的已校验副本复制到对应图集文件夹，逐份校验并记录日志；执行不依赖 App 在线。补齐一直进行（含对暂时失败的重试）直到计划中的旧副本全部校验成功；若起点时服务器未运行，服务恢复且开关仍有效时继续。全部完成后，后端自动将开关与时间置为失效；用户必须重新修改时间才再次生效。开关关闭时不再补齐，已校验文件保留。只补旧文件，不扫描手机、不自动上传新媒体。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B12</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>目录变更与删除边界。</strong>新增目录或重新启用目录后，历史媒体在该目录尚无副本时，聚合显示为未备份（蓝色），直到按 B11 补齐成功或重新上传。停用或从配置移除目录不删除已有文件，只将该目录退出新任务和聚合分母；重新启用要复核旧文件。全部停用/未配置时不能新建备份并提示管理员，不得自动清理任何副本或手机源文件。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B13</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>容量与存储故障。</strong>空间不足、只读、目标目录失联、挂载中断、源副本缺失等使副本失败时，应保留其他目标成功结果、写明原因并写入日志。不得静默覆盖、淘汰旧备份或自动删除任何副本。管理员修复后只重试失败/缺失部分，不重写已校验副本。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B14</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>一个 HTML 完成后端配置。</strong>后端设置集中到一个可直接打开的 HTML 配置页，无独立前端工程、无额外构建与前后端分离管理系统。至少包含监听地址/端口、备份目录及启停、单客户端访问口令、并发/文件大小限制、日志位置等后端设置；保存时校验并持久化，重启仍生效。配置页是管理员入口，必须限制为管理员可用，不能作为无保护的公开写接口。</td>
+              </tr>
+              <tr>
+                <td class="col-id">FR-B15</td><td><span class="tag tag--p0">P0</span></td>
+                <td><strong>可观测与可定位。</strong>后端能查询目标健康（最近探测时点的可写性和剩余空间）、当前队列、已校验／失败数量、日志位置与最近补齐结果。用户备份日志按 N-04 只显示成功数量、有疑惑的名字与注意提示；面向开发者的诊断记录另行保存，含任务、目标与时间等关联信息，不记录访问口令或文件字节。无需另做仪表盘，配置页或普通日志文件能定位常见故障即可。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ============================================================ 05 -->
+      <section id="rules" aria-labelledby="rules-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">05</span>
+          <div><p class="eyebrow">STATUS · LOG · RULES</p><h2 id="rules-title">状态、日志与业务规则</h2></div>
+        </header>
+
+        <p>这一节是 v1.0 的核心。成功仍然以<strong>单个目标上的副本</strong>是否“已校验”为准；相册只显示<strong>蓝／绿两种边框</strong>；多目录下的差异、失败与异常不在边框上增加第三种颜色，而是由<strong>每次备份的简明日志</strong>列出有疑惑的名称与提示。</p>
+
+        <h3>5.1 单个目标上的副本状态</h3>
+        <div class="state-flow" aria-label="每个副本从待处理到写入中，再到已校验；失败可从失败或中断回到重试。">
+          <div class="state-node"><b>待处理</b><small>已受理，尚未写入；不计数</small></div>
+          <span class="state-arrow" aria-hidden="true">→</span>
+          <div class="state-node"><b>写入中</b><small>只写暂存文件，仍是未完成；不计数</small></div>
+          <span class="state-arrow" aria-hidden="true">→</span>
+          <div class="state-node state-node--verified"><b>已校验</b><small>正式文件完整、摘要一致、记录已持久化</small></div>
+        </div>
+        <p class="state-retry"><b>失败 / 中断：</b>目标不可写、空间不足、网络中断、源文件变化、服务重启等使该副本未完成时，只能记为失败或待恢复，可重试；重试只影响对应目录的这一份副本，不会把它计入已校验，重试过程同样写日志。</p>
+
+        <h3>5.2 两态聚合为相册边框 <span class="tag tag--ok">已确认 · 原 D-01</span></h3>
+        <p>设 <code>n</code> 为当前启用目标数，<code>k</code> 为该媒体已校验的目标数。边框只使用下列两种颜色，<strong>没有琥珀色，也没有单独的“部分已备份”颜色</strong>。</p>
+        <div class="status-card-grid">
+          <div class="status-card status-card--green">
+            <div class="status-card__top"><span class="swatch swatch--green" aria-hidden="true"></span><h4>已备份 · 绿色</h4></div>
+            <p>全部当前启用目标都已校验。<br>条件：<code>n ≥ 1</code> 且 <code>k = n</code>。</p>
+            <span class="status-card__sample">2/2 · 已备份</span>
+          </div>
+          <div class="status-card status-card--blue">
+            <div class="status-card__top"><span class="swatch swatch--blue" aria-hidden="true"></span><h4>未备份 · 蓝色</h4></div>
+            <p>未达到全部已校验：一份都没有、只完成部分目录、正在上传、失败或等待重试，都属于蓝色。<br>条件：<code>k &lt; n</code>（含 <code>k = 0</code> 与 <code>0 &lt; k &lt; n</code>）。</p>
+            <span class="status-card__sample">0/2 或 1/2 · 未备份</span>
+          </div>
+        </div>
+        <p class="status-unavailable"><span class="swatch swatch--gray" aria-hidden="true"></span><strong>无启用目标或尚未配置：</strong>显示“不可备份 / 请先配置目录”的中性提示，不发起上传。这是配置缺失，不是给照片增加第三种备份颜色。</p>
+
+        <div class="callout callout--warm">
+          <span class="callout__title">部分成功仍然是蓝色，但日志必须说清</span>
+          <p>例如三个启用目录中 A、B 已校验，C 失败：缩略图边框仍为蓝色，详情显示 <code>2/3</code>；日志只把该图片名列入“有疑惑”，并附一句“仅完成 2/3 个目录，建议稍后重试”，不展开目录技术矩阵。修复后只重试 C；C 校验通过后聚合成绿色 <code>3/3</code>。上传进度 100% 或 HTTP 成功都不是变绿条件；进行中保持蓝色并叠加进度或文字。</p>
+        </div>
+
+        <h3>5.3 推荐业务规则</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 7 · 业务规则（BR）；前后端、日志与验收共用的约定</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">规则</th></tr></thead>
+            <tbody>
+              <tr><td class="col-id">BR-01</td><td><strong>图片与视频原文件保真。</strong>上传和落盘的都是原始文件字节；不压缩、不缩放、不转码、不裁剪、不改容器或编码格式、不去除 EXIF/元数据，也不修改手机源文件。缩略图、播放预览和上传数据相互独立，不能拿预览产物代替原文件。</td></tr>
+              <tr><td class="col-id">BR-02</td><td><strong>成功定义。</strong>某副本成为“已校验”须同时满足：目标目录中存在完整正式文件；文件大小和 SHA-256 与上传原文件一致；服务端已持久记录校验结果。仅收到请求、临时/残缺文件存在或传输进度 100% 均不算。</td></tr>
+              <tr><td class="col-id">BR-03</td><td><strong>两色聚合。</strong>只按所有当前启用目标统计：<code>k=n≥1</code> 为绿色“已备份”；<code>k&lt;n</code> 一律为蓝色“未备份”，其中可能是零份、部分、进行中、失败或待重试。没有第三种边框色。进行中不提升为绿色；服务端确认全部已校验后才变绿。</td></tr>
+              <tr><td class="col-id">BR-04</td><td><strong>每次备份都有简明日志。</strong>每次用户发起的备份（逐项、按数量、手动重试）以及每轮旧文件补齐执行都生成日志。面向用户<strong>只显示三类内容</strong>：成功备份数量、有疑惑的图片／视频名称、其他需要用户注意的提示。部分目录失败、空间不足、源文件读取异常、冲突、补齐受阻等“有疑惑”的对象必须列入名字清单并给简短提示；不能只报总数而隐藏有问题的名字。</td></tr>
+              <tr><td class="col-id">BR-05</td><td><strong>部分失败可恢复。</strong>一个目标失败不回滚其他已校验副本；聚合保持蓝色并显示 <code>k/n</code> 与日志提示。重试只处理未校验副本；修复后重算聚合并变绿，不要求重新上传已成功的目录，不因重试生成重复文件。</td></tr>
+              <tr><td class="col-id">BR-06</td><td><strong>按图集落盘。</strong>系统图集名称唯一。媒体按其所属图集存入每个启用目标下对应的同名文件夹；不按设备、哈希或时间再分层。若目录名被后端文件系统视为非法或保留名，应拒绝并提示处理，不静默合并、改媒体名或改写图集归属。</td></tr>
+              <tr><td class="col-id">BR-07</td><td><strong>原名保存，编辑产生的新文件按普通新数据。</strong>最终文件名使用上传时的原始名称，不改名、不追加哈希或设备后缀。手机相册编辑图片会生成不同名称的新文件，它按普通新图片独立备份，旧图仍是原来的备份对象；无需识别编辑关系、不建版本链、不设版本子目录，也不要求写“状态变化”特殊日志。同图集同文件名、同内容重复提交应幂等；若异常出现同名不同内容，拒绝覆盖并列入日志。</td></tr>
+              <tr><td class="col-id">BR-08</td><td><strong>只手动发起，不自动发现新媒体。</strong>打开 App、授权或设置都不会自动上传；不自动扫描新照片／视频并发起新的备份任务。用户可在图集内逐项点选，或输入数量 n 自动处理当前图集未备份项：蓝色项（含部分完成）都是候选，图片与视频各计 1 项，按被创建的时间戳从早到晚选取，n 大于未备份数时全部处理，否则取最早的 n 项。手动发起后，仅系统回收或用户手动停止会暂停上传。旧文件补齐是唯一会自行启动的补齐行为，受开关与起点约束。</td></tr>
+              <tr><td class="col-id">BR-09</td><td><strong>新任务写入全部启用目标。</strong>用户发起的新备份默认作用于所有当前启用目录，不提供按单张挑选部分目录。新增或重新启用目录后，旧媒体在该目录尚缺副本时为蓝色；补齐开关打开且从选定起点持续到该副本校验完成，才能恢复绿色。开关关闭、补齐未开始或已失效时，不自动把旧文件迁入新目录。</td></tr>
+              <tr><td class="col-id">BR-10</td><td><strong>旧文件补齐从起点到完成，随后过期。</strong>后端从选定的年月日时起，从已有已校验副本复制到新增／重新启用的目标及对应图集文件夹，不要求手机在线或重新上传，不扫描手机里从未备份的数据。计划持续到全部旧副本校验成功；完成后时间与开关自动失效，需要重新修改时间才可再次启用。若源副本缺失、空间不足或权限异常，则保持蓝色、重试并列出受影响媒体与提示；关闭开关即停止旧文件补齐。</td></tr>
+              <tr><td class="col-id">BR-11</td><td><strong>状态同步。</strong>App 以服务端最近确认结果为准并显示确认时间；离线可以展示缓存，但要标明“上次确认”，不能把缓存未确认状态当已完成。没有设备 ID；重装或清空缓存后按图集、原始文件名和内容指纹重新同步。编辑产生的新文件名按新对象从蓝色开始，旧图保留原状态。</td></tr>
+              <tr><td class="col-id">BR-12</td><td><strong>不自动删除，不夸大保证。</strong>删除手机原文件不删除后端副本；停用／移除目录不自动删文件；v1 不做远程删除或自动清理任何副本。管理员在系统外改动备份目录后，以单个媒体复核及重扫结果为准；复核失败要撤销已校验、保持或恢复蓝色并生成日志，界面不得承诺“永不丢失”。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>5.4 每次备份的简明日志</h3>
+        <p>日志是给用户看的结果说明，不是技术排错面板。每次用户发起的备份（逐项、按数量、手动重试）和每轮旧文件补齐执行生成一条日志，<strong>只向用户显示三类内容</strong>。</p>
+
+        <div class="table-wrap table-wrap--compact" tabindex="0">
+          <table>
+            <caption>表 8 · 用户可见日志的三类内容</caption>
+            <thead><tr><th scope="col">显示项</th><th scope="col">内容要求</th></tr></thead>
+            <tbody>
+              <tr><td><strong>成功备份数量</strong></td><td>只统计本次操作中<strong>全部启用目录均已校验（绿色）</strong>的媒体数量。只完成部分目录、失败或被暂停的媒体不计入成功数量，只列入“有疑惑”。</td></tr>
+              <tr><td><strong>有疑惑的图片／视频名称</strong></td><td>列出未备齐、失败、被中断、校验异常、同名异内容冲突、补齐受阻等媒体的<strong>原始文件名</strong>，后附一句可读提示或建议。完全成功的文件名不必逐个列出；没有时显示“无”。</td></tr>
+              <tr><td><strong>其他注意提示</strong></td><td>需要用户知道的一句话，如“当前图集没有未备份项”“有目录不可写，修复后请重试”“按数量 n 已备份当前图集全部未备份项”“补齐已完成，开关和时间已失效”等。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p><strong>用户可见日志示例</strong>（文本仅作示意，不是最终排版）：</p>
+        <div class="code-block" tabindex="0">
+<pre><code>本次备份
+成功备份：10 项
+有疑惑：
+  IMG_20261219_001.jpg —— 仅完成 2/3 个目录，建议稍后重试
+  VID_20261219_002.mp4 —— 上传已暂停，尚未完整备份
+其他提示：备份目录 C 当前不可写；修复后请重试。</code></pre>
+        </div>
+
+        <ul>
+          <li><strong>只列问题名字：</strong>部分目录成功、完全失败、暂停未完成等都进入“有疑惑”；用户能凭原始文件名找到相册里的图片或视频。</li>
+          <li><strong>不展示技术明细：</strong>用户日志不显示 SHA-256、文件大小、每个目录的结果矩阵、内部错误码、堆栈、访问口令或文件内容。后端如需排错，保留单独的运维诊断记录，不混入该日志。</li>
+          <li><strong>日志不能修改状态：</strong>写入提示不等于已校验；绿色仍只由所有启用目录的真实校验结果决定。</li>
+          <li><strong>永久保留：</strong>日志生成后由后端持久保存，无自动过期、自动清理或数量上限清理；只有用户或管理员明确删除才会消失。</li>
+          <li><strong>单条与批量删除：</strong>App 的日志页应支持删除单条、勾选多条后批量删除（后端配置页可提供同一能力），删除前要求确认。删除只作用于日志记录，<strong>不改变任何媒体的绿蓝状态、副本、校验结果或备份文件</strong>；删除不存在的条目应幂等报告结果。</li>
+        </ul>
+      </section>
+
+      <!-- ============================================================ 06 -->
+      <section id="data" aria-labelledby="data-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">06</span>
+          <div><p class="eyebrow">CONCEPTUAL MODEL</p><h2 id="data-title">概念数据与存储边界</h2></div>
+        </header>
+
+        <p>本节只约束对象、目录布局与接口边界，不是最终数据库表结构或 API 协议。当前模型中<strong>没有按设备归属的维度，也不建立内容版本链</strong>；同一图集内以原始文件名识别备份对象，编辑产生的新文件名按新对象处理。</p>
+
+        <h3>6.1 关键对象</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 9 · 概念对象与不变量</caption>
+            <thead><tr><th scope="col">对象</th><th scope="col">作用</th><th scope="col">关键约束</th></tr></thead>
+            <tbody>
+              <tr><td><strong>图集 Album</strong></td><td>媒体在手机系统相册中的归属，用于映射各目标下的同名文件夹。</td><td>图集名唯一；后端直接按名称建立文件夹，不按设备或内容再分层。名称若在后端文件系统非法或为保留名，应拒绝并提示。</td></tr>
+              <tr><td><strong>媒体文件 Media</strong></td><td>一张图片或一段视频的原始文件，是一个独立备份对象。</td><td>键为“图集＋原始文件名”；记录类型、格式、路径、元数据与校验用摘要。原文件字节不变；手机编辑生成的新文件名是独立新对象，旧文件保留，不建版本关系。</td></tr>
+              <tr><td><strong>备份目标 Target</strong></td><td>管理员配置的一个后端备份根目录。</td><td>有稳定 ID、显示名、服务器路径、启用状态；App 只看到别名；该目录只用于存放备份，不与服务内部数据库混放。</td></tr>
+              <tr><td><strong>备份任务 Job</strong></td><td>一次用户发起的操作（图集内逐项所选，或输入数量 n 自动选出）及其子任务。</td><td>记录目标快照、幂等键、创建时间和状态；一个任务包含多个媒体的备份处理；手动发起的任务仅在系统回收或用户手动停止时暂停。</td></tr>
+              <tr><td><strong>副本 Replica</strong></td><td>某媒体在一个目标目录中的实际备份与结果。</td><td>只有已校验副本计入绿色条件；未校验／写入中／暂停未完成的临时文件不计数；成功副本不被另一目标失败回滚。</td></tr>
+              <tr><td><strong>备份日志 Log</strong></td><td>一次用户备份操作或一轮补齐执行的简明结果。</td><td>用户可见部分仅有成功数量、有疑惑的媒体原始名称、其他注意提示；后端技术诊断记录另行保存，不混入用户日志。日志不改变绿蓝状态。</td></tr>
+              <tr><td><strong>补齐设置与计划 Backfill</strong></td><td>App 设置的旧文件补齐开关、一次性年月日时起点及待补目录。</td><td>由后端持久化，从起点持续执行到全部旧副本校验完成；完成后时间与开关自动失效，重新修改时间才再次生效；只针对新增／重新启用的目录及缺失旧副本。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="relation-line"><b>关系：</b>一个图集包含多个媒体文件；一个媒体在多个备份目标上各有一条副本记录；一次备份任务或一轮补齐包含一个或多个媒体的处理并生成日志；补齐计划由开关与一次性起点产生。这里没有“设备”对象，没有内容版本链，也不靠设备 ID 或哈希后缀识别文件。</p>
+
+        <h3>6.2 备份目录布局</h3>
+        <div class="code-block" tabindex="0">
+<pre><code>&lt;备份根目录&gt;/
+└── &lt;图集名&gt;/
+    ├── IMG_20261219_001.jpg
+    └── VID_20261219_001.mp4
+
+示例：
+D:\PhotoBackup\Camera\IMG_20261219_001.jpg
+D:\PhotoBackup\Camera\VID_20261219_001.mp4</code></pre>
+        </div>
+        <p>每个启用目标的根目录下按唯一图集名建立对应文件夹，媒体使用原始文件名直接保存；内容字节、格式和扩展名都不因布局而改变。没有设备层、哈希后缀，也没有版本子目录。</p>
+        <p><strong>编辑后的图片使用新文件名。</strong>手机相册编辑一张图片会产生带新时间戳名称的新文件；旧文件保留原名，新文件按普通新图片存入同一图集目录。因此正常流程下不需要让两个版本以同名并存，不需要识别编辑关系，也不要求为“状态变化”另写特殊日志或创建版本子目录。若异常出现同图集同文件名但摘要不同，后端应拒绝覆盖、列入“有疑惑”并记录，不能用改名或版本目录擅自处理。</p>
+
+        <h3>6.3 逻辑接口能力</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 10 · App 与后端的逻辑能力；具体协议、分片与端点由技术设计决定</caption>
+            <thead><tr><th scope="col">能力</th><th scope="col">输入 / 输出要点</th><th scope="col">契约重点</th></tr></thead>
+            <tbody>
+              <tr><td><strong>连接与认证</strong></td><td>App 填写服务器 IP/域名与端口；提交单客户端访问令牌 → 连通性、认证结果。</td><td>不注册设备、不维护设备列表；认证失败不能上传或查询；当前只在局域网使用。</td></tr>
+              <tr><td><strong>上传一个原文件</strong></td><td>图集信息、原始文件名、媒体类型、大小、SHA-256、幂等键与原始字节 → 受理结果、任务、目标进度。</td><td><strong>“已受理”不是“已备份”</strong>；服务端重算摘要并验证；支持大视频流式/可恢复传输，绝不转码、改名。</td></tr>
+              <tr><td><strong>查询状态</strong></td><td>一批“图集＋原始文件名”及其内容指纹 → 各启用目标的副本状态、<code>k/n</code>、确认时间。</td><td>批量查询避免逐张网络往返；未知/离线不当成功；界面状态与用户日志均不能由客户端自行“写绿”。</td></tr>
+              <tr><td><strong>重试未完成</strong></td><td>任务或缺失副本标识 → 被受理的重试目标。</td><td>只重试未校验部分；已成功目录不重写；用户手动重试作为新操作生成新日志。</td></tr>
+              <tr><td><strong>复核单个媒体</strong></td><td>媒体或副本标识 → 各目标的实际复核结果。</td><td>缺失／摘要不符时撤销已校验、保持或恢复蓝色并生成相应日志；不能只读旧缓存。</td></tr>
+              <tr><td><strong>读取/修改补齐设置</strong></td><td>App 开关与年月日时起点 → 后端保存；查询待开始／进行中／已完成已失效／需要处理。</td><td>后端从起点持续执行到完成，App 离线不影响；完成后自动失效，需重新修改时间才再次生效。</td></tr>
+              <tr><td><strong>获取、删除日志</strong></td><td>任务／补齐标识或日志列表 → 对用户只返回成功数量（仅计绿色媒体）、有疑惑的媒体名称、其他注意提示；可删除单条或提交多条 ID 批量删除。</td><td>不把哈希、目录矩阵、内部错误码等放进用户日志；技术诊断另由管理员查看。日志无自动过期，永久保留到被明确删除；删除仅删日志，不改副本和文件。</td></tr>
+              <tr><td><strong>管理后端设置</strong></td><td>管理员在后端单个 HTML 中提交监听地址/端口、备份目录、访问口令等。</td><td>仅管理员可用、服务端校验并持久化；不是给 App 的第二套后台，也不允许 App 指定宿主机路径。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>6.4 接口必须保持的约定</h3>
+        <ul>
+          <li><strong>不传宿主机路径：</strong>App 只提交图集信息、原文件名、内容和任务意图；具体备份到哪个根目录由后端配置决定。</li>
+          <li><strong>受理与完成分离：</strong>上传响应只表示接下了任务；真正的成功由可查询的各目录状态决定，HTTP 成功不能替代校验。</li>
+          <li><strong>身份不依赖设备，也不建立版本链：</strong>以“图集＋原始文件名”识别备份对象，以 SHA-256 和大小校验内容；不要求设备 ID。编辑后的新文件名就是新对象，重装后按原名与图集仍可匹配已保存的副本。</li>
+          <li><strong>不改数据来适配接口：</strong>不得为便于传输或落盘而改容器、编码、扩展名或文件名；图集名唯一，直接对应目录，遇到路径穿越、绝对路径或后端非法目录名应拒绝，不能偷偷改名或合并。</li>
+          <li><strong>错误可操作、状态可恢复：</strong>区分认证失效、无启用目标、目标空间不足/不可写、格式或大小不支持、摘要不符、源文件变化、内部错误等；查询和重试基于稳定 ID、内容指纹与幂等键，不依赖进程内存。</li>
+        </ul>
+      </section>
+
+      <!-- ============================================================ 07 -->
+      <section id="quality" aria-labelledby="quality-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">07</span>
+          <div><p class="eyebrow">NON-FUNCTIONAL</p><h2 id="quality-title">非功能需求</h2></div>
+        </header>
+
+        <p>图片与视频都要覆盖。视频通常更大，因此流式处理、可恢复传输、失败隔离和日志可读性比旧版更重要。用户日志要简明，后端诊断要完整，两者分开。涉及规模的数字是建议验收目标；吞吐量取决于部署硬件、磁盘和局域网条件，报告不承诺未经测量的性能数字。</p>
+
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 11 · 非功能需求（NFR）与验证方向</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">类别</th><th scope="col">要求与验证方向</th></tr></thead>
+            <tbody>
+              <tr><td class="col-id">NFR-01</td><td><strong>数据完整性</strong></td><td>任何显示为“已校验”的副本必须与原文件字节一致，图片和视频文件的 SHA-256、大小、格式/扩展名都匹配；中断、服务重启、并发重试不能造成损坏、错配或重复有效文件。用摘要比对、并发提交和写入故障注入验证。</td></tr>
+              <tr><td class="col-id">NFR-02</td><td><strong>可靠性与上传持续性</strong></td><td>任务与副本意图在受理前持久化；手动发起后，切页面、切后台、锁屏保持上传，只有系统回收或用户手动停止才暂停，恢复后可续传，已成功副本不重写。服务端重启后可恢复或重新排队；大视频分段／续传、临时文件清理可验证；不把进程内存当唯一载体。不自动扫描并备份手机新媒体。</td></tr>
+              <tr><td class="col-id">NFR-03</td><td><strong>客户端性能</strong></td><td>对约 10,000 项图片与视频的相册元数据规模，首屏可交互不应等待全库哈希或全部缩略图完成；滚动不卡死，视频缩略图生成有并发上限且不整段解码；原文件按需读取、流式处理，不把大视频载入内存。</td></tr>
+              <tr><td class="col-id">NFR-04</td><td><strong>服务端性能与容量</strong></td><td>大文件接收、校验、多目录复制采用受控内存与有界并发，不能因一个巨大视频或并发目标拖垮服务；至少两个启用目录可并行写入；单文件大小、目录数量、队列长度可配置或明确限制，超出时可控拒绝/排队并写日志。</td></tr>
+              <tr><td class="col-id">NFR-05</td><td><strong>兼容性</strong></td><td>按现有工程的 minSdk 23、compile/targetSdk 37 分析；必须实机验证 Android 13+ 的图片/视频分类权限、Android 14+ 的部分照片授权与权限撤销。支持常见手机图片与视频格式；无法生成某些缩略图时仍可凭原名与占位项备份原文件。若商店或目标设备不同，技术设计前调整基线。</td></tr>
+              <tr><td class="col-id">NFR-06</td><td><strong>安全与认证</strong></td><td>当前只承诺局域网，但未认证请求仍不能上传、查状态、重试或改补齐设置；保留最小单客户端访问令牌，App 凭据存安全存储。后端配置 HTML 是管理员入口，应限制为本机/管理员访问，不能允许局域网任意设备改目录或口令。后续跨公网部署时必须改为 HTTPS，不能直接沿用明文假设。</td></tr>
+              <tr><td class="col-id">NFR-07</td><td><strong>输入与路径安全</strong></td><td>不信任客户端提供的图集名、文件名、类型或路径；采用图片／视频类型白名单、大小上限、目录校验与路径规范化，禁止越出目标根目录。图集名唯一并直接对应目录；遇到路径穿越、绝对路径、后端非法字符或伪装扩展名时，应拒绝违规输入并提示，不能偷偷改媒体名或合并目录。</td></tr>
+              <tr><td class="col-id">NFR-08</td><td><strong>隐私</strong></td><td>图片、视频只发送到用户配置并认证的局域网后端，不接入会接收媒体的第三方统计／广告 SDK。原图／原视频中的 EXIF、位置、设备信息随原文件完整保留，管理员与能读备份目录的人可看到；界面应说明。用户日志在 App 中向本机使用者显示文件名与提示，不公开给其他设备；日志不含访问口令或文件字节。</td></tr>
+              <tr><td class="col-id">NFR-09</td><td><strong>可用性与无障碍</strong></td><td>中文界面；只用绿／蓝两色边框时，仍附图标、短文字、<code>k/n</code> 与可查图例，灰度或色觉差异下也能分辨。图片与视频类型清楚可辨，视频有时长/播放标识；关键文字对比度、触控尺寸与 TalkBack 可读性满足基本无障碍要求，空态/错误/部分成功都有下一步。</td></tr>
+              <tr><td class="col-id">NFR-10</td><td><strong>可运维与可追溯</strong></td><td>管理员能查看目标健康、剩余空间、失败任务及原因和补齐执行状态。用户备份日志只含成功数量、有疑惑的名称与注意提示；成功数量只计绿色媒体。日志永久保留至明确删除，删除前确认，删除日志不改变状态或文件；面向运维的技术诊断另行记录任务、目标、时间等关联信息，能定位部分失败、空间不足、冲突与补齐异常，但不混入用户日志。配置错误在启动、保存或首次执行前暴露。</td></tr>
+              <tr><td class="col-id">NFR-11</td><td><strong>配置简洁性</strong></td><td>后端设置由一个 HTML 承载，不需要额外的前端构建链或前后端分离管理系统；保存后无需改代码即可重新部署到不同服务器/端口。页面本身仍应有输入校验、保存回显与错误说明，不能以“简单”为由接受非法配置。</td></tr>
+              <tr><td class="col-id">NFR-12</td><td><strong>可维护与可测试</strong></td><td>App 与后端通过明确契约解耦；无损字节、图集映射、两色聚合、按当前图集创建时间升序选择、幂等、简明日志永久保留与单条／批量删除、补齐到完成并失效、暂停恢复、崩溃恢复和路径安全有自动化测试。验收需包含真机、真实文件系统、真实图片／视频和故障注入，不能只依赖 mock 返回成功。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ============================================================ 08 -->
+      <section id="acceptance" aria-labelledby="acceptance-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">08</span>
+          <div><p class="eyebrow">ACCEPTANCE</p><h2 id="acceptance-title">验收场景</h2></div>
+        </header>
+
+        <p>以下为 v1.0 最终验收场景。D-01～D-07 与 N-01～N-08 均已确认，本文不再保留“待确认”验收条件。</p>
+
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 12 · 验收场景（AC）；以真实 Android 设备、真实图片与视频、真实后端目录和故障注入执行</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">场景</th><th scope="col">通过标准</th></tr></thead>
+            <tbody>
+              <tr><td class="col-id">AC-01</td><td><strong>权限与读取范围</strong></td><td>分别测试允许全部、拒绝、仅选部分照片、运行中撤销权限。界面只显示当前可读的图片与视频；部分授权有提示；无权限不能上传；不把未授权媒体显示为“未备份”或“已备份”。</td></tr>
+              <tr><td class="col-id">AC-02</td><td><strong>图片与视频相册</strong></td><td>同一时间线中正确显示两类媒体：视频有播放标识与时长，缩略图缺失时使用占位；新增、拍摄、录制、删除、编辑后刷新正确；大相册加载时不崩溃、不因整段解码视频或加载全部原图而卡死。</td></tr>
+              <tr><td class="col-id">AC-03</td><td><strong>两色与成功时机</strong></td><td>单目录备份图片和视频：服务端未校验前，即使进度 100% 或已收到受理，边框只能是蓝色；返回已校验后变绿 <code>1/1</code>。三目录只成功两目录、上传中或失败时仍为蓝色，不存在琥珀色或单独的“部分”颜色。</td></tr>
+              <tr><td class="col-id">AC-04</td><td><strong>多目录部分失败与日志</strong></td><td>三个目录 A、B 可写、C 不可写。A、B 校验后显示蓝色 <code>2/3</code>，A、B 文件摘要与原文件一致；日志在“有疑惑”中列出该媒体原始名称，并附“仅完成 2/3 个目录，建议重试”之类提示，不把部分成功计入成功数量。修复 C 后只重试 C，不重复写 A、B；全部校验后变绿 <code>3/3</code>。</td></tr>
+              <tr><td class="col-id">AC-05</td><td><strong>图集文件夹与原名</strong></td><td>将 Camera 中一张图片、一段视频和 Screenshots 中一张图片备份到两个目录。每个目录下产生对应 Camera/Screenshots 文件夹，图片与视频分别保存在所属文件夹并使用原始文件名；不出现设备目录、不在正常文件名后追加哈希。不同名称的图集不得混放。</td></tr>
+              <tr><td class="col-id">AC-06</td><td><strong>无损传输与格式</strong></td><td>对 JPEG/PNG 等图片和至少一种手机视频，比较手机原文件与后端正式文件的 SHA-256、字节数和扩展名，全部一致；文件头／媒体类型正常，可被原播放器打开。用户日志不显示摘要等技术明细，核心校验由验收脚本与后端记录验证。缩略图生成或预览不得改变上传文件。</td></tr>
+              <tr><td class="col-id">AC-07</td><td><strong>幂等与重复提交</strong></td><td>同图集、同原始文件名、同内容的图片／视频连续提交两次，或上传重试、连点：每个目标只保留一个有效最终文件，不重复复制；日志可简述成功数量；若本次操作没有新增成功，不虚增数量。</td></tr>
+              <tr><td class="col-id">AC-08</td><td><strong>相册编辑产生新名称的新图片</strong></td><td>在手机相册中编辑一张已备份图片，确认生成的是带新时间戳名称的文件。对新文件发起备份：它按普通新图片独立处理，全部目录校验后变绿 <code>n/n</code>；旧图仍是原来的备份对象，旧副本保留且不被覆盖。系统无需识别编辑关系、不创建版本子目录、不要求写“状态变化”特殊日志；若异常出现同名异内容，拒绝覆盖并列入“有疑惑”。</td></tr>
+              <tr><td class="col-id">AC-09</td><td><strong>只做手动触发</strong></td><td>首次打开、授权完成、保存服务器设置、保持 App 打开一段时间都不自动上传；新照片/新视频不会在后台被自动加入任务。只有用户逐项选择，或明确使用数量入口后才产生备份任务。</td></tr>
+              <tr><td class="col-id">AC-10</td><td><strong>按当前图集数量自动备份</strong></td><td>在 Camera 图集中有 U 个未备份（蓝色）媒体，包含部分目录已成功的项与视频。所有图片、视频各计 1 项，按媒体被创建的时间戳从早到晚（从前往后）排序。输入 n&gt;U 时只处理 Camera 中全部 U 个未备份项，不涉及其他图集；输入 1≤n≤U 时只处理排序最前的 n 项。部分完成的项只补缺失目录，不重写成功目录。输入 0、负数或非数字不发起；U=0 时提示且不建空任务。开始前显示实际媒体清单、数量与大小；处理后停止。</td></tr>
+              <tr><td class="col-id">AC-11</td><td><strong>持续上传、系统回收与手动停止</strong></td><td>发起一个含大视频的备份后，依次切换页面、切到后台、锁屏：传输持续，不因这些操作主动暂停。点击手动停止后上传暂停，界面显示已暂停、不把未完成计为已校验；继续后可续传成功。模拟系统回收后任务保留，重新进入 App 自动恢复或续传；恢复后 SHA-256 与原文件一致且无重复最终文件。不测试自动发现新媒体。</td></tr>
+              <tr><td class="col-id">AC-12</td><td><strong>后端重启与单目标写入失败</strong></td><td>在向多个目录并行写入时终止并重启后端，或让其中一个目标写入报错。旧已校验副本不受影响；任务能恢复或人工重试；半成品不计成功、不成为正式文件，不产生重复副本。用户日志显示成功数量、受影响媒体名及一句提示；后端诊断记录保留恢复或错误细节。</td></tr>
+              <tr><td class="col-id">AC-13</td><td><strong>补齐从年月日时起点到完成并自动失效</strong></td><td>已有两个目录成功后新增 C。开关关闭：旧媒体缺 C 副本，聚合变蓝且不自动补齐；新上传媒体写入全部启用目录。打开开关并设置未来年月日时：到起点后，后端无需手机在线即从已有已校验副本补齐旧文件并持续重试直到全部校验通过；完成后旧媒体恢复绿色，同时该时间与开关自动失效。之后单独再次打开开关不执行旧文件补齐；重新修改时间并确保开关打开后才形成新计划。起点时服务器关机，服务恢复且开关仍有效时应继续补齐。</td></tr>
+              <tr><td class="col-id">AC-14</td><td><strong>停用、重新启用与无目标</strong></td><td>停用 C 后其文件保留、不再参与新任务和分母，聚合按剩余启用目录重算；重新启用时复核已有／缺失副本，只有在开关打开且处于尚未完成的补齐计划中才补旧缺口；计划已完成或已失效时须重新修改时间。全部停用／未配置时不能发起新备份并提示管理员。自动删除不发生。</td></tr>
+              <tr><td class="col-id">AC-15</td><td><strong>单 HTML 后端配置</strong></td><td>管理员只打开后端提供的这个 HTML，即可查看并修改监听地址/端口、备份目录及启停、访问口令、文件大小/并发、日志位置等；非法路径/端口被拒绝并显示原因。保存后重启服务仍生效，无需另起管理后台、无需前端构建、无需改代码。未获管理员权限者不能通过该页改配置。</td></tr>
+              <tr><td class="col-id">AC-16</td><td><strong>局域网连接与 App 设置</strong></td><td>在同一局域网内分别用 IP 与主机名/域名加端口配置，测试连接成功后可以备份；修改端口并同步改后端后仍可用；无硬编码地址。错误地址、网络不可达、认证失效分别提示；不出现设备注册/设备列表。跨公网不在本版验收。</td></tr>
+              <tr><td class="col-id">AC-17</td><td><strong>每次备份的简明日志与永久保留</strong></td><td>分别执行全部成功、部分失败、完全失败、手动重试和一轮补齐。每次操作生成一条日志，用户可见内容只有：成功数量、有疑惑的媒体原始名称、其他注意提示。成功数量<strong>只计全部启用目录已校验（绿色）的媒体</strong>，部分目录成功的不得计入；这些媒体名应出现在“有疑惑”中并附简短提示。完全成功的文件名不逐个列出；日志不展示 SHA-256、大小、各目录结果矩阵、内部错误码、访问口令或文件字节。日志生成后无自动过期、自动清理或数量上限清理；模拟运行较长时间、产生许多日志后仍全部保留。</td></tr>
+              <tr><td class="col-id">AC-18</td><td><strong>离线、重装与同步</strong></td><td>已备份后断网，仍显示上次确认的两色边框、<code>k/n</code> 与“上次确认”时间，不凭空变绿；联网刷新后更新。清除应用数据/重装后，仅靠相同服务器与“图集＋原名＋指纹”即可恢复状态，不要求设备 ID、不重复存文件。</td></tr>
+              <tr><td class="col-id">AC-19</td><td><strong>认证、路径与恶意输入</strong></td><td>未带或错误访问口令的上传、查询、重试和设置请求被拒绝。图集名或文件名包含 <code>../</code>、绝对路径、超长字符、伪装扩展名时，不写到目标根目录之外；违规输入被拒绝且清理临时数据，正常文件名不被改名。超出大小/类型限制、内容摘要不符的请求明确失败并记录日志。</td></tr>
+              <tr><td class="col-id">AC-20</td><td><strong>复核与外部改动</strong></td><td>在系统外删除或篡改某目标中的一个正式文件（图片或视频）后，对单个媒体复核：该目标撤销已校验，聚合从绿色变为蓝色并写日志，可重试补齐损坏副本；未复核前只声称“上次确认”及时间，不声称实时真实。</td></tr>
+              <tr><td class="col-id">AC-21</td><td><strong>单条与批量删除日志</strong></td><td>在 App 日志页分别删除一条日志、勾选多条后批量删除，并在后端页面执行同类操作。每次删除前有明确确认；成功删除后对应日志从列表与存储中消失，未选日志不受影响。删除日志后，相关媒体的绿蓝边框、各目录副本记录、已校验状态和后端文件全部保持不变，不触发重传或重算成功数量。重复删除同一 ID 返回幂等结果；不提供任何自动删除日志行为。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="micro">说明：涉及“权限切换、后台／锁屏、系统回收、重启、大量媒体与巨大视频”的测试需在技术设计后形成可重复步骤。自动化可覆盖无损摘要、图集映射、两色聚合、数量选择、幂等、简明日志、补齐到完成并失效、暂停恢复与路径安全；权限、视频播放、无障碍与厂商后台行为需目标真机人工验证。</p>
+      </section>
+
+      <!-- ============================================================ 09 -->
+      <section id="risks" aria-labelledby="risks-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">09</span>
+          <div><p class="eyebrow">ASSUMPTIONS &amp; RISKS</p><h2 id="risks-title">假设、风险与范围边界</h2></div>
+        </header>
+
+        <h3>9.1 当前采用的假设</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 13 · 若下列假设不成立，需要回头修改需求与预计工作量</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">假设</th><th scope="col">不成立时的影响</th></tr></thead>
+            <tbody>
+              <tr><td class="col-id">A-01</td><td>备份目标是后端所在机器可读写的本机目录，或操作系统已挂载、具备正常文件语义的可写目录。</td><td>若要直接接入 SMB/WebDAV/网盘或对象存储，需要独立连接器、鉴权与一致性模型，不能只当本地目录。</td></tr>
+              <tr><td class="col-id">A-02</td><td>只支持一台手机、一个后端实例和同一局域网；管理员可信，不处理多设备并发与多用户隔离。</td><td>若以后要支持多台手机同时备份，需要设备标识、配额、隔离、冲突规则与额外验收，不能暗中兼容。</td></tr>
+              <tr><td class="col-id">A-03</td><td>备份对象为系统媒体库可读的图片与视频。常见格式的原文件可被完整读取；无法预览/生成缩略图的格式仍可按原字节备份。</td><td>若包含文档、音频、压缩包、Live Photo 的附加文件或需要应用内解码所有格式，需重定媒体类型、预览与验收范围。</td></tr>
+              <tr><td class="col-id">A-04</td><td>管理员能读取后端备份目录。不做端到端加密、去 EXIF 或零知识存储；原文件元数据随文件保留。</td><td>若要求管理员也看不到内容，需要重新设计密钥、上传与恢复，不能只加一个开关。</td></tr>
+              <tr><td class="col-id">A-05</td><td>现有 <code>phoneApp</code> 只是默认 Compose 启动工程，没有旧版相册/备份数据需要迁移。</td><td>若有历史发布数据或旧备份目录，需要增加迁移和旧格式兼容。</td></tr>
+              <tr><td class="col-id">A-06</td><td>在手机相册中编辑图片会产生带新时间戳名称的新文件；它按普通新图片处理，不视为同一对象的版本变化。先前关于“同图集同名而内容变化”的版本假设已按 N-02 取消。</td><td>若以后要求识别“这张图由哪张图编辑而来”、建立版本链或跨文件名去重，需增加额外元数据与产品规则，当前不纳入范围。</td></tr>
+              <tr><td class="col-id">A-07</td><td>旧文件补齐的来源是后端已有的已校验副本；不扫描手机，也不从手机重新上传历史数据。</td><td>若“补齐”还要包含从未备份、只在手机上的旧媒体，则需要手机在线参与，已超出当前“后端定时补齐”范围。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>9.2 主要风险与应对</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 14 · 风险与建议控制措施</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">风险</th><th scope="col">影响</th><th scope="col">建议控制</th></tr></thead>
+            <tbody>
+              <tr><td class="col-id">R-01</td><td>外部删除、磁盘损坏或文件被替换，使绿色记录变旧。</td><td>用户误以为副本必然存在。</td><td>以已校验记录和确认时间为准；单个媒体复核/重扫可撤销成功并变蓝；界面标“上次确认”；备份不能替代离线容灾。</td></tr>
+              <tr><td class="col-id">R-02</td><td>多目录部分失败、目标挂载盘慢或写满。</td><td>绿色被误当全部成功，或重试导致重复。</td><td>逐目录持久状态与重试；蓝色聚合不冒充成功；界面显示 <code>k/n</code>，用户日志列出有疑惑的文件名与简短提示；成功目录不重写。</td></tr>
+              <tr><td class="col-id">R-03</td><td>视频体积大、耗时久，网络中断、内存不足或系统回收导致中断。</td><td>任务失败、半成品、重复或丢进度。</td><td>流式读取／接收、分段或可恢复上传、校验后落盘、有界并发；手动发起后在后台／锁屏持续，只有系统回收或手动停止暂停；中断不记成功，恢复后可续传。</td></tr>
+              <tr><td class="col-id">R-04</td><td>Android 分类媒体权限与部分照片授权，视频/图片范围不一致。</td><td>应用只看到部分媒体，用户却以为完整相册已备份。</td><td>如实显示授权范围；把“未授权/未读取”与“未备份”区分；引导但不强迫扩大授权。</td></tr>
+              <tr><td class="col-id">R-05</td><td>大量图片和视频导致缩略图耗时、卡顿或存储压力。</td><td>首屏不可用或备份前等待过久。</td><td>元数据分页、缩略图按需并限并发；可恢复读取/哈希；真机测试万项规模，不让预览影响原文件。</td></tr>
+              <tr><td class="col-id">R-06</td><td>异常的同名异内容、非法图集目录名或错误路径导致覆盖／越界。</td><td>旧备份丢失或归档位置错误。</td><td>图集名唯一并直接对应目录；正常编辑产生新名称，不设版本关系；异常同名异内容拒绝覆盖并列入“有疑惑”；测试路径安全与冲突。</td></tr>
+              <tr><td class="col-id">R-07</td><td>补齐期间服务器停机、源副本缺失、磁盘不足，或完成后用户误以为计划仍有效。</td><td>旧文件长期蓝色，或期望再次自动补齐却未发生。</td><td>后端持久化开关与起点，持续重试到全部完成；错过起点则服务恢复后继续；完成后自动失效并明确提示“须重新修改时间”；失败列入日志、不删文件。</td></tr>
+              <tr><td class="col-id">R-08</td><td>局域网并不等于可信网络；访问口令弱、配置 HTML 暴露或被嗅探。</td><td>照片/视频被未授权上传、查看或改目录。</td><td>使用单客户端访问令牌并保护管理员配置页；限制局域网可信范围；后续跨网部署必须 HTTPS；原文件元数据隐私告知。</td></tr>
+              <tr><td class="col-id">R-09</td><td>范围重新膨胀：重新加入后台自动备份、多设备、网盘、改名去重、第三色或复杂管理后台。</td><td>核心的无损、图集、两色与日志被稀释。</td><td>以第 10 节关闭记录为准；新增需求单独评审，不悄悄回到 P0。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>9.3 范围边界</h3>
+        <div class="scope-columns">
+          <div class="scope-box">
+            <h4>当前报告包含</h4>
+            <ul>
+              <li>图片与视频的系统相册读取、图集内逐项选择与按数量自动选择；</li>
+              <li>按图集归档、原文件名保存、无损字节与格式；</li>
+              <li>多目录并行扇出、蓝绿两态与简明用户日志；</li>
+              <li>App 开关与年月日时起点，后端补齐到完成并自动失效；</li>
+              <li>单局域网、单客户端、单个 HTML 后端配置；</li>
+              <li>验收场景、风险与全部决策关闭记录。</li>
+            </ul>
+          </div>
+          <div class="scope-box scope-box--out">
+            <h4>当前明确不做 / 建议后续再议</h4>
+            <ul>
+              <li><strong>当前不做：</strong>自动扫描并备份新照片或视频；多设备／多用户管理；独立的后端前后端分离管理系统；第三色状态；改名、压缩、转码；编辑关系识别、版本链或版本子目录；</li>
+              <li><strong>已确认保留：</strong>手动发起后除系统回收或手动停止外持续上传；用户日志只显示成功数量、有疑惑的文件名与注意提示；</li>
+              <li><strong>建议仍不纳入 v1：</strong>从后端恢复到手机、远程删除／回收站、编辑历史或版本浏览页面；</li>
+              <li>云盘/对象存储连接器、复杂 RBAC、端到端加密、跨平台客户端；</li>
+              <li>需求阶段的功能编码、APK、服务部署与正式接口实现。</li>
+            </ul>
+          </div>
+        </div>
+        <p class="micro">“建议仍不纳入 v1”不是用户已确认的排除项；如其中某项属于业务必需，请在评审时提出并调整范围。旧文件补齐是服务器端从起点到完成的复制，不等同于自动备份手机新媒体；手动发起后的持续上传也不是自动发现新文件。</p>
+      </section>
+
+      <!-- ============================================================ 10 -->
+      <section id="decisions" aria-labelledby="decisions-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">10</span>
+          <div><p class="eyebrow">DECISIONS &amp; FINAL BASELINE</p><h2 id="decisions-title">决策记录与最终基线</h2></div>
+        </header>
+
+        <div class="callout">
+          <span class="callout__title">v1.0：全部决策已关闭，需求基线已定稿</span>
+          <p>D-01～D-07、N-01～N-06 及本轮 N-07、N-08 均已获得用户回复并整理为确定结论。本文不再保留待确认需求；以下记录作为技术设计与验收的唯一需求基线。</p>
+        </div>
+
+        <h3>10.1 基础决策关闭记录（D-01～D-07）</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 15 · 基础决策已全部关闭；后续细化去向一并列出</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">原议题</th><th scope="col">确认结论</th><th scope="col">后续去向</th></tr></thead>
+            <tbody>
+              <tr><td class="col-id">D-01</td><td>多目录时相册边框如何定义？</td><td>只保留两色：<strong>蓝色＝未备份，绿色＝已备份</strong>。可能备份不完全的情况在每次日志中体现；不设第三色、不单独设“部分已备份”颜色。</td><td>日志内容由 N-04 细化并关闭</td></tr>
+              <tr><td class="col-id">D-02</td><td>谁执行多目录并行写入？</td><td><strong>App 上传一份原文件，后端进行多路径备份。</strong></td><td>已关闭</td></tr>
+              <tr><td class="col-id">D-03</td><td>何时开始备份？</td><td><strong>不自动发现并备份手机新媒体。</strong>手动在图集内逐项选择或按数量选择；手动发起后除系统回收或手动停止外保持上传。</td><td>数量与执行细节由 N-01、N-06、N-07 细化并关闭</td></tr>
+              <tr><td class="col-id">D-04</td><td>部署范围与网络配置？</td><td><strong>先只限同一局域网。</strong>App 设置与后端均保留配置服务器 IP 或域名、端口的能力，便于以后部署到不同服务器；当前只按单手机处理，不做多设备管理。</td><td>访问口令仍作为安全基线保留</td></tr>
+              <tr><td class="col-id">D-05</td><td>新增／重新启用目录是否补齐历史？</td><td>在 App 设置中提供<strong>旧文件补齐开关</strong>：打开后由后端在<strong>指定时间</strong>自动把旧文件补过去；关闭则不补。</td><td>时间与失效规则由 N-03 细化并关闭</td></tr>
+              <tr><td class="col-id">D-06</td><td>管理员在哪里管理备份目录？</td><td><strong>后端设置集中到一个 HTML</strong>，修改时打开后端 HTML；不额外构建独立的前后端管理系统。</td><td>已关闭</td></tr>
+              <tr><td class="col-id">D-07</td><td>是否按内容哈希去重、如何命名？</td><td><strong>不更改数据名称，按默认名称保存；</strong>各图集对应后端文件夹。手机相册编辑会产生新名称的图片，按普通新图片处理，原图保留；不设版本关系或特殊提醒。不再采用给文件名追加哈希或按设备分目录的旧方案。</td><td>编辑与命名的精确含义由 N-02 澄清并关闭</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>10.2 第二轮问题关闭记录（N-01～N-06）</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 16 · 用户第二轮回复已整理为以下确认结论</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">原待确认问题</th><th scope="col">用户回复后的确认结论</th><th scope="col">后续关闭情况</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="col-id">N-01</td><td>数量入口的 N 如何工作？</td>
+                <td>用户先进入对应图集，再在<strong>当前图集</strong>内输入数量 n，由系统自动选择该图集的未备份项。若 n 大于当前图集未备份数量，则备份该图集<strong>全部未备份项</strong>；否则按数量处理 n 项。逐项手动选择仍然保留。解决的是图集内未备份上百项时逐张点选麻烦的问题。</td>
+                <td>已由 N-07 确认：按创建时间戳从早到晚；视频计入，各计 1 项</td>
+              </tr>
+              <tr>
+                <td class="col-id">N-02</td><td>“状态发生变化”指什么？同名内容变化怎么存？</td>
+                <td>指用户在手机相册里对图片进行了操作（如编辑）。结果会生成一张<strong>名称不同的新图片</strong>；不需要额外判断，按普通新图片处理。旧图保留原名和原备份，新图独立存入所属图集，<strong>不建版本关系／版本子目录，也不要求写状态变化专门提醒</strong>。</td>
+                <td>已关闭；旧版本的冲突设计取消</td>
+              </tr>
+              <tr>
+                <td class="col-id">N-03</td><td>补齐开关与指定时间的规则？</td>
+                <td>时间选择<strong>年月日时</strong>，该时刻是<strong>起点，持续到备份完成</strong>。完成后该时间与开关<strong>自动失效</strong>；直到用户重新修改时间后，开关才会再次生效。不是每日重复任务，也不是只在起点触发一次。</td>
+                <td>已关闭；起点、持续到完成、自动失效均确认</td>
+              </tr>
+              <tr>
+                <td class="col-id">N-04</td><td>日志显示什么、多细？</td>
+                <td>日志只显示：<strong>成功备份的数量、有疑惑的图片名、其他需要用户注意的提示</strong>。用户日志不铺陈哈希、各目录明细、内部错误码等技术内容；有疑惑的对象要列出原始名称。</td>
+                <td>已由 N-08 确认：只计绿色；日志永久保留并支持删除、批量删除</td>
+              </tr>
+              <tr>
+                <td class="col-id">N-05</td><td>同名图集或非法图集名怎么处理？</td>
+                <td><strong>图集名称是唯一的。</strong>不再设计同名图集的消歧映射；各图集直接对应后端同名文件夹。来自异常输入的路径穿越等仍须拒绝。</td>
+                <td>已关闭</td>
+              </tr>
+              <tr>
+                <td class="col-id">N-06</td><td>手动发起后切后台／锁屏时是否继续？</td>
+                <td><strong>除了系统回收和用户手动停止让上传暂停，其他情况保持上传。</strong>手动发起后，切页面、切后台、锁屏等不主动暂停；App 不自动扫描并备份手机新媒体。</td>
+                <td>已关闭；手动停止后由用户继续，系统回收后恢复续传</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>10.3 第三轮问题关闭记录（N-07～N-08）</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 17 · 第三轮回复已确认；至此所有需求决策关闭</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">原待确认问题</th><th scope="col">用户补充后的确认结论</th><th scope="col">落实口径</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="col-id">N-07</td><td><strong>按数量自动选择时，n 不大于未备份数量，具体取哪 n 项？视频是否也计入这 n 项？</strong></td>
+                <td><strong>按图片被创建的时间戳从前往后选取，视频也计入。</strong>n 小于未备份数量时取创建时间最早的 n 项；n 大于数量时取全部。图片与视频各计 1 项。候选沿用正文的蓝色口径，包含部分目录已完成的项；这些项只补缺失目录。</td>
+                <td>数量入口按当前图集蓝色候选的创建时间升序选取；界面显示实际清单；验收 AC-10 已按此定稿。</td>
+              </tr>
+              <tr>
+                <td class="col-id">N-08</td><td><strong>日志里的“成功备份数量”怎么统计、日志保留多久？</strong></td>
+                <td><strong>成功数量只统计全部启用目录已校验（绿色）的媒体；日志永久保留，但保留删除以及批量删除日志的功能。</strong>只完成部分目录的媒体不计入成功数量，只列入“有疑惑”。</td>
+                <td>一次操作／补齐一份日志；无自动过期或自动清理；App 与后端页支持单条删除、多选批量删除并需确认；删除不影响备份状态和文件。验收 AC-17、AC-21。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout--quiet">
+          <span class="callout__title">需求基线已冻结</span>
+          <p>本文没有剩余待确认事项，可以进入第二阶段技术设计。后续如调整已确认规则，应修订版本记录并同步更新验收；技术设计不得静默改变产品口径。</p>
+        </div>
+      </section>
+
+      <!-- ============================================================ 11 -->
+      <section id="next" aria-labelledby="next-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">11</span>
+          <div><p class="eyebrow">NEXT STEPS</p><h2 id="next-title">后续阶段与评审记录</h2></div>
+        </header>
+
+        <h3>11.1 第二阶段入口检查</h3>
+        <ul class="checklist">
+          <li><strong>已完成：</strong>需求基线 v1.0 定稿，包含图片与视频、唯一图集归档、无损原名、蓝绿两色、永久日志与删除、按创建时间从早到晚自动选择、一次性补齐到完成并失效、单 HTML 后端配置；</li>
+          <li><strong>已完成：</strong>D-01～D-07、N-01～N-08 全部关闭，无待确认需求；</li>
+          <li><strong>已具备：</strong>当前工程基线（minSdk 23、compile/targetSdk 37、Compose 启动工程）、空后端目录和离线可编辑文档环境；</li>
+          <li><strong>下一步：</strong>进入第二阶段技术设计，评审通过后再开始功能编码；技术设计的工程假设若需改变产品口径，应回到需求版本管理。</li>
+        </ul>
+
+        <h3>11.2 后续工作顺序</h3>
+        <ol>
+          <li><strong>技术设计（第二阶段）：</strong>确定 App 与后端技术栈、数据模型、接口与断点续传、后台持续上传、日志及删除、旧文件补齐调度、单 HTML 配置、安全、部署和测试方案，形成独立技术设计文档。</li>
+          <li><strong>设计评审与验证：</strong>评审状态迁移、文件与数据库一致性、Android 厂商后台限制、大视频流式处理、日志保留删除权限等关键风险，必要时先做小型技术验证。</li>
+          <li><strong>分步实现（尚未开始）：</strong>按技术设计先打通“获准图片／视频 → 唯一图集文件夹 → 一份上传 → 多目录校验落盘 → 蓝绿两色与简明日志”，再完成数量选择、后台持续、暂停恢复、补齐、日志删除和单 HTML 配置；每一步以本报告 AC-01～AC-21 验证。</li>
+        </ol>
+
+        <div class="callout callout--quiet">
+          <span class="callout__title">当前阶段结论</span>
+          <p>v1.0 需求分析阶段完成：所有产品口径均已确认，没有悬而未决的需求问题。N-07 明确了当前图集内按创建时间戳从早到晚、视频计入；N-08 明确了成功数量只计绿色、日志永久保留并支持单条与批量删除。后续进入技术设计，不再修改本报告已确认的产品规则。</p>
+        </div>
+
+        <h3>11.3 最终确认记录（可直接编辑）</h3>
+        <div class="table-wrap review-table" tabindex="0">
+          <table>
+            <caption>表 18 · 评审时可直接修改“结论”列，随后下载 HTML 副本保存</caption>
+            <thead><tr><th scope="col">评审项</th><th scope="col">结论（请填写）</th><th scope="col">确认人 / 日期</th></tr></thead>
+            <tbody>
+              <tr><td><strong>v1.0 需求基线</strong></td><td class="result"><span class="tag tag--ok">已定稿</span></td><td>用户确认 / 2026-12-19</td></tr>
+              <tr><td><strong>基础决策 D-01～D-07</strong></td><td class="result"><span class="tag tag--ok">已确认并关闭</span></td><td>用户回复 / 2026-12-19</td></tr>
+              <tr><td><strong>第二轮 N-01～N-06</strong></td><td class="result"><span class="tag tag--ok">已确认并关闭</span></td><td>用户回复 / 2026-12-19</td></tr>
+              <tr><td><strong>N-07 · 创建时间从早到晚、视频计入</strong></td><td class="result"><span class="tag tag--ok">已确认并关闭</span></td><td>用户回复 / 2026-12-19</td></tr>
+              <tr><td><strong>N-08 · 只计绿色、永久保留、单条／批量删除</strong></td><td class="result"><span class="tag tag--ok">已确认并关闭</span></td><td>用户回复 / 2026-12-19</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="micro"><strong>版本记录：</strong><br>v0.1 · 2026-12-19 · 首版评审稿，依据原始需求与空项目环境编写。<br>v0.2 · 2026-12-19 · 纳入用户九条补充与决策回复：扩展至图片与视频、按图集无损原名保存、蓝绿两色、每次备份日志、手动触发、单客户端局域网、旧文件补齐与单个 HTML 后端配置；关闭 D-01～D-07，新增 N-01～N-06。<br>v0.3 · 2026-12-19 · 纳入第二轮回复：数量入口改为当前图集未备份项自动选择（超出则全部）；取消版本子目录与编辑关系提醒；补齐改为从年月日时起点持续到完成并自动失效；日志精简为成功数量、有疑惑的文件名与注意提示；手动发起的上传除系统回收或手动停止外持续。关闭 N-01～N-06，仅新增 N-07、N-08。<br><strong>v1.0 · 2026-12-19 · 需求基线确认版：</strong>N-07 确认当前图集按创建时间戳从早到晚选取、视频计入（各计 1 项），部分完成的蓝色项也纳入候选、只补缺失副本；N-08 确认成功数量只计绿色、日志永久保留并提供单条与批量删除（删除不影响备份状态与文件）。全部需求决策关闭，进入第二阶段技术设计。</p>
+      </section>
+
+    </div>
+  </div>
+
+  <footer class="doc-footer">
+    <div>
+      <p class="eyebrow">END OF DOCUMENT · PHASE 01 · v1.0</p>
+      <h2>需求基线已定稿，进入技术设计。</h2>
+      <p>本报告是 v1.0 需求基线确认版，不是功能实现或最终视觉稿。任何后续产品口径变更都应修订版本并同步验收。</p>
+    </div>
+    <dl>
+      <div><dt>文档编号</dt><dd>IB-REQ-001</dd></div>
+      <div><dt>版本</dt><dd>v1.0 需求基线确认版</dd></div>
+      <div><dt>日期</dt><dd>2026-12-19</dd></div>
+    </dl>
+    <p class="doc-footer__edit">编辑提示：点击页首“编辑报告”直接改内容；点击“下载 HTML 副本”保存修改。文件不依赖外部字体、脚本、图片或网络，可离线阅读，也可用文本编辑器维护源码。</p>
+  </footer>
+
+  </article>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var report = document.getElementById('report');
+  var editBtn = document.getElementById('editBtn');
+  var saveBtn = document.getElementById('saveBtn');
+  var printBtn = document.getElementById('printBtn');
+  var modeLabel = document.getElementById('modeLabel');
+  var toast = document.getElementById('toast');
+  var tocLinks = Array.prototype.slice.call(document.querySelectorAll('.toc a'));
+  var editing = false;
+  var dirty = false;
+  var toastTimer = null;
+
+  function showToast(message) {
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.add('is-visible');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () {
+      toast.classList.remove('is-visible');
+    }, 3200);
+  }
+
+  function updateModeLabel() {
+    if (!modeLabel) return;
+    if (editing) {
+      modeLabel.textContent = dirty ? '编辑中 · 请下载保存' : '编辑模式';
+    } else {
+      modeLabel.textContent = dirty ? '有未导出的修改' : '阅读模式';
+    }
+  }
+
+  function markDirty() {
+    dirty = true;
+    updateModeLabel();
+  }
+
+  function setEditing(next) {
+    editing = !!next;
+    document.body.classList.toggle('editing', editing);
+    if (editing) {
+      report.setAttribute('contenteditable', 'true');
+      report.spellcheck = false;
+      editBtn.setAttribute('aria-pressed', 'true');
+      editBtn.textContent = '完成编辑';
+      try { report.focus({ preventScroll: true }); } catch (e) { report.focus(); }
+    } else {
+      report.removeAttribute('contenteditable');
+      report.removeAttribute('spellcheck');
+      editBtn.setAttribute('aria-pressed', 'false');
+      editBtn.textContent = '编辑报告';
+    }
+    updateModeLabel();
+  }
+
+  function safeFileName() {
+    var heading = report.querySelector('h1');
+    var base = heading ? heading.textContent.replace(/\s+/g, '') : '照片备份需求分析报告';
+    base = base.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || '需求分析报告';
+    return base + '.html';
+  }
+
+  function buildExportHtml() {
+    var clone = document.documentElement.cloneNode(true);
+    clone.setAttribute('lang', document.documentElement.getAttribute('lang') || 'zh-CN');
+    var clonedReport = clone.querySelector('#report');
+    var clonedBody = clone.querySelector('body');
+    if (clonedReport) {
+      clonedReport.removeAttribute('contenteditable');
+      clonedReport.removeAttribute('spellcheck');
+      clonedReport.classList.remove('is-editing');
+    }
+    if (clonedBody) clonedBody.classList.remove('editing');
+    var clonedEdit = clone.querySelector('#editBtn');
+    if (clonedEdit) {
+      clonedEdit.setAttribute('aria-pressed', 'false');
+      clonedEdit.textContent = '编辑报告';
+    }
+    var clonedLabel = clone.querySelector('#modeLabel');
+    if (clonedLabel) clonedLabel.textContent = '阅读模式';
+    var clonedToast = clone.querySelector('#toast');
+    if (clonedToast) {
+      clonedToast.classList.remove('is-visible');
+      clonedToast.textContent = '';
+    }
+    Array.prototype.forEach.call(clone.querySelectorAll('.toc a.is-active'), function (link) {
+      link.classList.remove('is-active');
+    });
+    return '<!DOCTYPE html>\n' + clone.outerHTML;
+  }
+
+  function saveDownload() {
+    try {
+      var html = buildExportHtml();
+      var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = safeFileName();
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      window.setTimeout(function () {
+        if (link.parentNode) link.parentNode.removeChild(link);
+        URL.revokeObjectURL(url);
+      }, 1500);
+      dirty = false;
+      updateModeLabel();
+      showToast('HTML 副本已生成，请在浏览器下载中查看。');
+    } catch (e) {
+      showToast('生成副本失败，请使用浏览器“另存为”或直接编辑源文件。');
+    }
+  }
+
+  editBtn.addEventListener('click', function () {
+    setEditing(!editing);
+  });
+
+  saveBtn.addEventListener('click', saveDownload);
+  printBtn.addEventListener('click', function () { window.print(); });
+
+  report.addEventListener('input', markDirty);
+
+  report.addEventListener('paste', function (event) {
+    if (!editing || !event.clipboardData) return;
+    var text = event.clipboardData.getData('text/plain') || '';
+    event.preventDefault();
+    var inserted = false;
+    try { inserted = document.execCommand('insertText', false, text); } catch (e) { inserted = false; }
+    if (!inserted) {
+      var selection = window.getSelection();
+      if (selection && selection.rangeCount) {
+        var range = selection.getRangeAt(0);
+        range.deleteContents();
+        var textNode = document.createTextNode(text);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+    }
+    markDirty();
+  });
+
+  report.addEventListener('click', function (event) {
+    if (!editing) return;
+    var target = event.target;
+    if (target && target.closest) {
+      var link = target.closest('a');
+      if (link) event.preventDefault();
+    }
+  });
+
+  document.addEventListener('keydown', function (event) {
+    var modifier = event.ctrlKey || event.metaKey;
+    if (modifier && event.key && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      saveDownload();
+      return;
+    }
+    if (editing && event.key === 'Escape') {
+      setEditing(false);
+    }
+  });
+
+  window.addEventListener('beforeunload', function (event) {
+    if (dirty) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
+
+  if ('IntersectionObserver' in window) {
+    var byId = {};
+    tocLinks.forEach(function (link) {
+      var href = link.getAttribute('href') || '';
+      if (href.charAt(0) === '#') byId[href.slice(1)] = link;
+    });
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting && byId[entry.target.id]) {
+          tocLinks.forEach(function (link) { link.classList.remove('is-active'); });
+          byId[entry.target.id].classList.add('is-active');
+        }
+      });
+    }, { rootMargin: '-12% 0px -72% 0px', threshold: 0 });
+    var sections = document.querySelectorAll('.content section[id]');
+    Array.prototype.forEach.call(sections, function (section) { observer.observe(section); });
+  }
+
+  setEditing(false);
+  dirty = false;
+  updateModeLabel();
+})();
+</script>
+</body>
+</html>

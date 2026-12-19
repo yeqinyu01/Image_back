@@ -1,0 +1,33 @@
+{
+  "name": "image-back-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ImageBack v1 backend — lossless album archival, verified multi-target replication, backfill and permanent user logs",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/server.js",
+    "dev": "tsx src/server.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "ui:smoke": "node scripts/admin-ui-smoke.mjs",
+    "admin:reset": "node scripts/reset-admin.mjs",
+    "verify": "npm run typecheck && npm run build && npm test"
+  },
+  "dependencies": {
+    "@fastify/cookie": "11.1.6",
+    "fastify": "5.12.10",
+    "pino": "10.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "playwright-core": "^1.66.1",
+    "tsx": "4.20.6",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}
