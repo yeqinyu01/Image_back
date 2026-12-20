@@ -12,7 +12,7 @@ import {
   copySourceToTemp,
   ensureAlbumDirectory,
   ensureInternalTmp,
-  formalPath,
+  formalPathInAlbumDir,
   inspectFormal,
   linkNoClobber,
   statFormal,
@@ -277,7 +277,7 @@ export class ReplicationWorker {
           }
           try {
             await copySourceToTemp(
-              formalPath(candidate.canonicalPath, claim.album_name, claim.original_name),
+              metadata.path,
               tempPath,
               claim.size_bytes,
               claim.sha256,
@@ -334,7 +334,7 @@ export class ReplicationWorker {
         service.abandonClaim(claim, service.clock.now());
         return;
       }
-      const finalPath = formalPath(albumDir ? claim.target_canonical_path : claim.target_canonical_path, claim.album_name, claim.original_name);
+      const finalPath = formalPathInAlbumDir(albumDir, claim.original_name);
       try {
         await linkNoClobber(tempPath, finalPath);
       } catch (error) {

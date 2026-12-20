@@ -43,7 +43,8 @@
 - PUT 带 `X-Chunk-SHA256`，支持重复同摘要分片；网络错误、认证暂时失效、HTTP 5xx/可重试错误指数退避 + 抖动持续重试，不把任务标成功。
 - 前台服务/进程被回收后保留 Room 状态、会话 ID、分片位置；重新进入 App 自动把活跃任务置为 `PAUSED_SYSTEM` 并恢复，先向服务器查询 `receivedBytes/nextChunk` 再传剩余分片。
 - 用户“停止上传”是协作停止：当前分片完成后不再发下一片，持久化为 `PAUSED_USER`；只有用户点“继续”才开始同一任务，不重选、不重复成功目录。
-- 所有本地上传完成后进入 `WAITING_REMOTE`，轮询服务器操作直到终态；只有服务器确认所有启用目录 `VERIFIED` 后，刷新状态才显示绿色。
+- **逐张上传、逐张校验**：每张 `complete` 成功后立刻 `GET /operations/{id}` 并约每 300 ms 轮询，等该项到 `DONE` 或 `DOUBTFUL` 后才开始下一张待上传项；恢复时若本地已有 `COMPLETED` 但服务器尚未给出该项终态，也先补等该项，不会并发上传后续项。每轮快照立即写入 Room，任务页实时显示“已上传 / 已结束 / 已校验 / 校验中”等计数，单项目标 `verifiedCount` 也随每个启用目录校验完成递增。
+- 没有待上传项后进入 `WAITING_REMOTE`，约每 500 ms 轮询服务器操作直到终态；只有服务器确认所有启用目录 `VERIFIED` 后，刷新状态才显示绿色。
 - 终态：
   - `COMPLETED / PARTIAL / FAILED / CANCELLED` 显示结果、可读原因、日志入口；
   - `PARTIAL/FAILED` 的 `DOUBTFUL` 项支持“重试未完成项”，创建**新操作 + 新幂等键 + 新日志**，只带未完成项，已校验目录不重写；
@@ -105,7 +106,7 @@ app/src/main/java/com/example/image_back/
 ├── transfer/               UploadEngine、UploadForegroundService、PauseRequest
 └── ui/                     Compose 主题、四 Tab、图集/预览/任务/日志/设置
 app/schemas/…/1.json        Room 版本 1 导出 schema
-app/src/test/…              27 个 JVM 单元/协议测试
+app/src/test/…              31 个 JVM 单元/协议/进度测试
 docs/                       截图、App 侧 API 约定、验证记录
 ```
 
@@ -119,11 +120,11 @@ docs/                       截图、App 侧 API 约定、验证记录
 
 ### 上传引擎关键行为
 
-- 任务串行处理；同一操作内按 ordinal 顺序上传需要的媒体，App 同时只发一个分片。
+- 任务严格串行流水线：同一操作内按 ordinal 选下一项，App 同时只发一个分片；一张上传被服务器接收后先等该项 `DONE/DOUBTFUL`，再选下一项。状态判定由纯 Kotlin `nextUploadStep` 提供并单测，避免陈旧快照导致下一张抢先上传。
 - 每次恢复先 `GET /uploads/{id}` 获取 `nextChunk/receivedBytes/chunkSize`，不信任本地上一次的瞬时进度；服务端确认值是断点依据。
 - `CHUNK_REJECTED` / `UPLOAD_STATE_INVALID` 不盲目重发同一片，而是重新查询会话；摘要或大小不符不进入成功。
 - 网络失败、5xx、401 会持续退避重试；操作已暂停/工具被取消不会误标成功。引擎的停止请求使用值比较清除，避免重复 `String` 对象导致“继续后又被旧停止请求暂停”。
-- UI 任务进度来自 Room + 服务端的确认字节；通知标题/进度/文本由同一引擎状态镜像，前台服务退出后通知移除。
+- UI 任务计数由 `operationProgress` 从 Room 的服务器快照计算：已上传=本次已接收字节的 upload 项，已结束=`DONE/DOUBTFUL/NOOP`，已校验=`DONE`（不含 noop），校验中=已上传但未结束，有疑惑=可重试的 `DOUBTFUL`；通知标题/进度/计数由同一引擎状态镜像，前台服务退出后通知移除。
 
 ## 构建与运行
 
@@ -144,6 +145,8 @@ cd C:\Apps\DeepSeek\workspace\image_back\phoneApp
 
 已执行：Gradle 单元/协议测试 27 个全通过、debug APK 构建、Android 37 模拟器上真实系统媒体库/权限/缩略图/视频播放/前台服务/3 分片上传/暂停/继续/日志删除/补齐状态/部分授权/离线标记验收。  
 第四阶段再次执行 `testDebugUnitTest + assembleDebug + lintDebug`：BUILD SUCCESSFUL，27 测试通过、lint 0 errors / 11 warnings。修复 Android 17 本地网络权限后，重新构建的 APK 连接真实后端，实际完成 5 项（3 图 + 2 视频，含 9 MiB 三分片）上传、三目录校验与真实日志显示。详见[验证记录](docs/VERIFICATION.md)。
+
+2026-12-20 图集合并/逐张校验增量：`testDebugUnitTest + assembleDebug + lintDebug` 再次 `BUILD SUCCESSFUL`，**6 个测试类、31 个 JVM 测试全部通过，lint 0 errors / 11 warnings**；debug 版本升为 `1.1 (2)`，新 APK 同时更新到 [dist/image-back-debug.apk](dist/image-back-debug.apk)。
 
 后续在 **realme RMX3888（Android 16）真机**上覆盖安装同一最新 APK，通过 Wi-Fi 局域网连接真实后端：在 69 张图片的相册按数量处理最早的 50 张（50 图片/0 视频/103 MB），最终任务 50/50 已校验、日志成功 50、相册显示已备份 50/未备份 19；手机原始文件与后端正式副本 50/50 SHA-256 一致。详见[验证记录第 8 节](docs/VERIFICATION.md)及[后端真机记录](../backEnd/docs/REAL_DEVICE_VERIFICATION.md)。
 

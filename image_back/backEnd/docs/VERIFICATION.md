@@ -1,6 +1,6 @@
 # 第四阶段后端 · 验证记录
 
-日期：2026-12-19（Asia/Shanghai）  
+日期：2026-12-19（Asia/Shanghai）；2026-12-20 增量改造见第 8 节。
 工程：`C:\Apps\DeepSeek\workspace\image_back\backEnd`  
 范围：真实后端（非验收桩）、真实 SQLite、真实临时目标目录、真实 TCP/HTTP、真实 Chrome 管理页、Android 37 模拟器真实 App 联调。
 
@@ -17,7 +17,7 @@ npm run verify    # typecheck → build → vitest run
 
 - `npm run typecheck`：严格 TypeScript（包含 `src/` 与 `test/`）0 错误。
 - `npm run build`：`tsconfig.build.json` → `dist/` 成功。
-- `npm test`：**9 个测试文件、25 个测试全部通过，0 failure / 0 skipped**。
+- `npm test`（2026-12-20 最新）：**11 个测试文件、29 个测试全部通过，0 failure / 0 skipped**。
 
 测试使用每个用例独立的临时数据目录和真实临时目标目录（Windows NTFS）；不是 mock 返回成功。唯一被模拟的是时钟（ManualClock）和 deliberate 的目标目录移走/文件外部篡改/暂存丢弃等故障注入。
 
@@ -31,7 +31,9 @@ npm run verify    # typecheck → build → vitest run
 | `recovery.test.ts` | 3 | 追加了未提交 staging 尾 → 关重启后按账本截断，断点仍 nextChunk=1；清目标 `.imageback/tmp` 残留；继续传完字节一致；staging 缺失→会话/操作 FAILED DOUBTFUL 无源；既有 media 无 verified/staging 时允许新 upload 恢复且只一条 media；模拟正式名已链接但 DB 仍 COPYING → 重启后预检摘要直接 VERIFIED、不重写 inode/mtime、无第二份；终态缺日志（`log_generated_at NULL`）重启补一次；删除该日志后标记保留、重启绝不复活 |
 | `validation-config.test.ts` | 5 | 图集/文件名路径穿越、保留名、非法字符/长度、类别 MIME/扩展名伪造、非法 size/sha、ordinal/跨图集/重复/空数组/Idempotency-Key、500/501 status；管理员路径绝对/存在/目录根/data 重叠/目标互相包含/重复/探针；重新启用 VERIFIED→PENDING recheck、文件被外部改则撤销；停用/移除/恢复不删文件/副本；设置默认值、非法值不改库、诊断目录写入探测、保存/重启生效、`restartRequired`；管理员初始设置码/口令/会话失效/改口令；第一管理员 setup 码一次有效 |
 | `admin-auth.test.ts` | 4 | `/health` 最小 shape；各受保护接口无/错 Bearer 401；管理员 Cookie 与 Bearer 不混用；CSRF 缺失/错误 403；登录 HttpOnly/SameSite=Strict、错误口令；登出后旧会话失效；客户端令牌轮换只返回一次明文、旧令牌失效、新令牌可用；数据库只存 SHA-256、概览/诊断不含明文；`/admin` 单文件/CSP/无外部脚本；首次设置重放边界 |
-| `protocol-edge.test.ts` | 3 | 客户端 `by_count` 快照不被后端重选；log notes `按数量 5 发起，实际处理 2 项`；8 个并发相同 Idempotency-Key 仅 1 个 201、其余 200、同 op、仅 1 session/item；两同片并发重试都 200 同进度、账本 1 行；图集文件夹仅大小写不同 `Camera` vs `camera` 明确失败且不合并/改名/不写，日志有可读 reason |
+| `protocol-edge.test.ts` | 3 | 客户端 `by_count` 快照不被后端重选；log notes `按数量 5 发起，实际处理 2 项`；8 个并发相同 Idempotency-Key 仅 1 个 201、其余 200、同 op、仅 1 session/item；两同片并发重试都 200 同进度、账本 1 行；预存小写 `camera` 时 `Camera` 任务复用同一实体文件夹，随后 `camera` 任务也归一为规范名 `Camera`，别名状态查询均绿色；同图集同原文件名异字节仍 conflict，不覆盖已写文件 |
+| `album-migration.test.ts` | 3 | Unicode/大小写身份键；合成 v1 库的 `Pictures`/`pictures` 媒体、操作、任务项、上传会话升级到最早拼写并只留一条 `albums`，外键完整且重开幂等；合并将出现重名原始文件时迁移抛错、事务回滚、版本仍为1且不留下 `albums` 表 |
+| `upload-progress.test.ts` | 1 | 两启用目标、三项任务只上传第1项：该项先达到 `DONE`、k/n=2/2、目标文件落盘/绿色，后两项仍 `WAITING_UPLOAD` 且操作未终态；再上传第2项后前两项 DONE、第三项仍等待；最后一项完成才整体 COMPLETED |
 
 关键故障注入/中断恢复均用真实文件和真实 SQLite；未使用外部数据库服务、Redis、消息队列或 mock 文件系统。
 
@@ -103,7 +105,7 @@ node dist/server.js --data-dir <临时目录>/data --host 0.0.0.0 --port 8799 --
 ## 5. 未验证边界 / 如实说明
 
 - 没有在 realme Android 16 真机上重新做第四阶段联网：该手机在阶段开始时已断开。真机之前的第三阶段 UI/安装结果有效；第四阶段真实联网在 Windows + API37 模拟器完成。Android 17 权限修复仅在该模拟器的真实系统弹窗/授权/续接动作上验证；其他厂商/旧系统的权限行为未实测。
-- 未对真实后端做万项相册、十万级日志、数十 GB 文件、持续弱网、真实写满整块磁盘的压力测试；已做 25 个自动化故障/恢复用例以及真实 9 MiB+视频三片、三目录上传。内存设计为受控分片/流式，不承诺具体吞吐。
+- 未对真实后端做万项相册、十万级日志、数十 GB 文件、持续弱网、真实写满整块磁盘的压力测试；已做 29 个自动化故障/恢复用例以及真实 9 MiB+视频三片、三目录上传。内存设计为受控分片/流式，不承诺具体吞吐。
 - 未在真实 App UI 上对该真实后端重放：三目录中一个目录离线导致的部分失败、管理员取消当前补齐、重启后断点续传（这些由后端自动测试+真实文件系统/真实 HTTP 覆盖）；App 之前用临时验收桩做过暂停/继续、补齐、离线 UI 验证，但桩不在仓库。
 - 未验证非 Windows 文件系统（ext4/APFS/网络挂载/可移动 exFAT）、硬链接不可用的真实设备行为仅由探针/代码路径覆盖；Windows NTFS 路径已验证。真实写满盘、权限 ACL 变化未做物理级注入（通过目标根目录离线/文件篡改/源丢失等真实故障注入覆盖逻辑）。
 - 未进行 TLS/HTTPS、反向代理、多实例/集群、多用户/多设备、远程删除、云端存储、端到端加密；当前交付是局域网可信环境、单后端实例、debug APK。
@@ -116,4 +118,13 @@ node dist/server.js --data-dir <临时目录>/data --host 0.0.0.0 --port 8799 --
 
 ## 7. 后续真机补充（realme RMX3888）
 
-模拟器验收之后，在同仓真实后端上追加了 realme RMX3888（Android 16 / API 36）真机 50 张照片联调：按数量 50 实际处理 50 张图片、50 个上传会话/63 个分片、总计 107,644,341 B、日志 success=50、单目标 50/50 VERIFIED；手机原始文件和服务端正式副本 50/50 SHA-256 一致。真机核验还发现 Worker 直接终态时 staging 残留 50 个文件，已在 `finalizeOperationInTx` 补上提交后清理队列并强化 `upload-flow.test.ts`（仍为 25 个测试全通过）。完整记录见 [REAL_DEVICE_VERIFICATION.md](REAL_DEVICE_VERIFICATION.md)。
+模拟器验收之后，在同仓真实后端上追加了 realme RMX3888（Android 16 / API 36）真机 50 张照片联调：按数量 50 实际处理 50 张图片、50 个上传会话/63 个分片、总计 107,644,341 B、日志 success=50、单目标 50/50 VERIFIED；手机原始文件和服务端正式副本 50/50 SHA-256 一致。真机核验还发现 Worker 直接终态时 staging 残留 50 个文件，已在 `finalizeOperationInTx` 补上提交后清理队列并强化 `upload-flow.test.ts`（当时 25 个测试全通过；2026-12-20 增量后为 29 个）。完整记录见 [REAL_DEVICE_VERIFICATION.md](REAL_DEVICE_VERIFICATION.md)。
+
+## 8. 2026-12-20 增量：图集别名合并与逐张校验
+
+- `npm run verify` 通过：严格类型检查、构建成功，**11 个测试文件、29 个测试全部通过**（新增 `album-migration.test.ts` 3 项、`upload-progress.test.ts` 1 项；`protocol-edge.test.ts` 的大小写冲突用例改为合并与防覆盖验证）。
+- 新请求中 `Camera`/`camera`/`CAMERA` 归到稳定 `albums` 身份及规范显示名，预存小写目录时直接复用；后续任务不再出现同名异大小写文件夹，同图集同原始文件名但字节不同仍拒绝覆盖。
+- 上传进度测试在隔离临时目录中真实执行：两目标、三项任务只上传第1项；第1项先 `DONE`、2/2 绿色并落盘，后两项仍 `WAITING_UPLOAD`、操作非终态；第2项同样验证后才轮到第3项。
+- 在真实运行库的停机副本上先演练 v1→v2：完整性 `ok`、外键违规 0；随后备份整个 `data/`（373 文件、850,866,927 B；DB 与抽样暂存 SHA-256 一致，备份位于仓库外 `C:\Apps\DeepSeek\backups\image_back-pre-v2-20261220-104715`）并升级真实库。
+- 真实库升级后：schema v2；5 个图集身份；一组大小写别名由 6+369 条合并为同一规范图集的 375 条媒体；总计 media632、replica632、operations6、logs6、upload_sessions632 不变；263 个 `VERIFIED`、369 个旧 `ALBUM_NAME_COLLISION` `FAILED` 保留；369 个 staging 文件、263 个目标正式文件保持不变；`PRAGMA integrity_check=ok`、外键违规 0。
+- 升级不自动重试旧失败项；用户在 App 对旧任务点“重试未完成项”时才创建新任务/日志，复用既有 staging 和已落盘文件。新后端已恢复运行并监听 `0.0.0.0:8787`，重启日志显示 `server.listening`，没有启动新的上传或补齐。

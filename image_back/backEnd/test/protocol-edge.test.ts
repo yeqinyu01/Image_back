@@ -1,4 +1,4 @@
-import { access, mkdir, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -13,16 +13,7 @@ import {
   waitOperation,
 } from './helpers.js';
 
-async function exists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-describe('protocol edge cases: by_count notes, concurrent idempotency, case-only album collisions', () => {
+describe('protocol edge cases: by_count notes, concurrent idempotency, album alias merge', () => {
   it('accepts the client-authored by_count snapshot without re-picking, and records requested vs actual in notes', async () => {
     const env = await TestEnv.create({ start: false });
     try {
@@ -103,31 +94,73 @@ describe('protocol edge cases: by_count notes, concurrent idempotency, case-only
     }
   });
 
-  it('rejects a case-only album folder collision instead of merging or renaming, and logs a readable doubtful reason', async () => {
-    const env = await TestEnv.create({ start: false });
+  it('merges case-only album aliases into the existing folder and keeps same-name content conflicts protected', async () => {
+    const env = await TestEnv.create({ start: true });
     try {
       const targetPath = join(env.targetsRoot, 'case-target');
       await mkdir(join(targetPath, 'camera'), { recursive: true });
       const added = await env.admin('POST', '/api/v1/admin/targets', { displayName: '大小写测试盘', path: targetPath });
       expect(added.statusCode).toBe(201);
-      const data = Buffer.from('album collision: must not merge Camera into camera or change the name');
-      const item = { originalName: 'CaseSensitive.jpg', data };
-      const op = await createOperation(env, [item]);
-      expect(expectStatus(await uploadWhole(env, op.items[0].uploadSessionId, data), 200).state).toBe('COMPLETED');
-      await env.start();
-      const terminal = await waitOperation(env, op.id);
-      expect(terminal.state).toBe('FAILED');
-      expect(terminal.items[0]).toMatchObject({ state: 'DOUBTFUL', errorCode: 'ALBUM_NAME_COLLISION', verifiedCount: 0, enabledCount: 1 });
-      expect(terminal.items[0].hint).toContain('仅大小写不同');
-      const log = expectStatus(await env.client('GET', `/api/v1/logs/${terminal.logId}`), 200);
-      expect(log).toMatchObject({ successCount: 0 });
-      expect(log.doubtful[0].name).toBe(item.originalName);
-      expect(log.doubtful[0].reason).toContain('仅大小写不同');
-      expect(log.doubtful[0].reason).toContain('未合并或改名');
-      // Existing lowercase album remains untouched and no differently-cased sibling was created.
+
+      const firstData = Buffer.from('first album spelling enters the already existing lowercase folder');
+      const first = { originalName: 'FromFirstTask.jpg', data: firstData };
+      const firstOp = await createOperation(env, [first], { albumName: 'Camera' });
+      expect(firstOp.albumName).toBe('Camera');
+      expect(expectStatus(await uploadWhole(env, firstOp.items[0].uploadSessionId, firstData), 200).state).toBe('COMPLETED');
+      expect((await waitOperation(env, firstOp.id)).state).toBe('COMPLETED');
+      // The pre-existing physical spelling is reused, not renamed or duplicated.
       expect((await readdir(targetPath)).filter((name) => name.toLowerCase() === 'camera')).toEqual(['camera']);
-      expect(await exists(join(targetPath, 'camera', item.originalName))).toBe(false);
-      expect((await statusFor(env, item)).state).toBe('blue');
+      expect(await readFile(join(targetPath, 'camera', first.originalName))).toEqual(firstData);
+
+      const secondData = Buffer.from('second case variant joins the same folder and the same media namespace');
+      const second = { originalName: 'FromSecondTask.jpg', data: secondData };
+      const secondOp = await createOperation(env, [second], { albumName: 'camera' });
+      expect(secondOp.albumName).toBe('Camera');
+      expect(expectStatus(await uploadWhole(env, secondOp.items[0].uploadSessionId, secondData), 200).state).toBe('COMPLETED');
+      expect((await waitOperation(env, secondOp.id)).state).toBe('COMPLETED');
+      expect((await readdir(targetPath)).filter((name) => name.toLowerCase() === 'camera')).toEqual(['camera']);
+      expect((await readdir(join(targetPath, 'camera'))).sort()).toEqual(
+        [first.originalName, second.originalName].sort(),
+      );
+      expect(await readFile(join(targetPath, 'camera', second.originalName))).toEqual(secondData);
+
+      // Status queries from any alias resolve the canonical media record.
+      expect(await statusFor(env, { ...first, albumName: 'CAMERA' })).toMatchObject({
+        state: 'green',
+        verifiedCount: 1,
+        enabledCount: 1,
+      });
+      expect(await statusFor(env, { ...second, albumName: 'cAmErA' })).toMatchObject({
+        state: 'green',
+        verifiedCount: 1,
+        enabledCount: 1,
+      });
+      expect(env.runtime.db.prepare('SELECT album_key, display_name FROM albums').all()).toEqual([
+        { album_key: 'camera', display_name: 'Camera' },
+      ]);
+      expect(env.runtime.db.prepare('SELECT DISTINCT album_name FROM media').all()).toEqual([
+        { album_name: 'Camera' },
+      ]);
+      expect(env.runtime.db.prepare('SELECT DISTINCT album_name FROM operations').all()).toEqual([
+        { album_name: 'Camera' },
+      ]);
+
+      // Merging names never permits overwriting a same-named object with different bytes.
+      const replacement = Buffer.from('different bytes with a filename already present in the merged album');
+      const conflict = await createOperation(env, [
+        { originalName: first.originalName, data: replacement },
+      ], { albumName: 'camera' });
+      expect(conflict).toMatchObject({ state: 'FAILED' });
+      expect(conflict.items[0]).toMatchObject({
+        action: 'conflict',
+        state: 'DOUBTFUL',
+        errorCode: 'NAME_CONTENT_CONFLICT',
+        uploadSessionId: null,
+      });
+      expect(await readFile(join(targetPath, 'camera', first.originalName))).toEqual(firstData);
+      expect((await readdir(join(targetPath, 'camera'))).sort()).toEqual(
+        [first.originalName, second.originalName].sort(),
+      );
     } finally {
       await env.dispose();
     }

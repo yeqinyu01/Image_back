@@ -1,14 +1,78 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { albumIdentityKey } from './album-name.js';
 
 interface Migration {
   version: number;
   name: string;
   sql: string;
+  run?: (db: DatabaseSync) => void;
 }
 
-const migrations: Migration[] = [
+const ALBUM_NAME_TABLES = ['media', 'operations', 'operation_items', 'upload_sessions'] as const;
+
+/**
+ * v1 treated only the exact spelling as one album. Collapse all persisted
+ * spellings using the same identity key as new operations. The first observed
+ * spelling (by creation time) becomes the stable display name. We refuse to
+ * guess when two alias records would become the same album/original-name pair:
+ * silently overwriting one of them would violate the no-clobber guarantee.
+ */
+function migrateAlbumAliasesV2(db: DatabaseSync): void {
+  const chosenByKey = new Map<string, { name: string; firstAt: number }>();
+  const observedNames = new Set<string>();
+
+  for (const table of ALBUM_NAME_TABLES) {
+    const rows = db
+      .prepare(`SELECT album_name, MIN(created_at) AS first_at FROM ${table} GROUP BY album_name`)
+      .all() as unknown as Array<{ album_name: string; first_at: number }>;
+    for (const row of rows) {
+      observedNames.add(row.album_name);
+      const key = albumIdentityKey(row.album_name);
+      const current = chosenByKey.get(key);
+      if (
+        !current ||
+        row.first_at < current.firstAt ||
+        (row.first_at === current.firstAt && row.album_name < current.name)
+      ) {
+        chosenByKey.set(key, { name: row.album_name, firstAt: row.first_at });
+      }
+    }
+  }
+
+  const mediaRows = db
+    .prepare('SELECT album_name, original_name FROM media')
+    .all() as unknown as Array<{ album_name: string; original_name: string }>;
+  const seenObjects = new Set<string>();
+  for (const row of mediaRows) {
+    const key = `${albumIdentityKey(row.album_name)}\u0000${row.original_name}`;
+    if (seenObjects.has(key)) {
+      throw new Error(
+        '无法安全合并大小写近似的图集：合并后存在重名原始文件。数据库已保持升级前状态，请先备份数据并处理冲突。',
+      );
+    }
+    seenObjects.add(key);
+  }
+
+  const now = Date.now();
+  const insertAlbum = db.prepare(
+    'INSERT INTO albums(album_key, display_name, created_at, updated_at) VALUES (?, ?, ?, ?)',
+  );
+  for (const [key, chosen] of [...chosenByKey.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    insertAlbum.run(key, chosen.name, chosen.firstAt, now);
+  }
+
+  for (const alias of observedNames) {
+    const canonical = chosenByKey.get(albumIdentityKey(alias))!.name;
+    if (alias === canonical) continue;
+    for (const table of ALBUM_NAME_TABLES) {
+      db.prepare(`UPDATE ${table} SET album_name = ? WHERE album_name = ?`).run(canonical, alias);
+    }
+  }
+}
+
+export const MIGRATIONS: Migration[] = [
   {
     version: 1,
     name: 'initial-v1-schema',
@@ -209,6 +273,19 @@ const migrations: Migration[] = [
       CREATE INDEX verification_jobs_media ON verification_jobs(media_id);
     `,
   },
+  {
+    version: 2,
+    name: 'album-aliases-merge',
+    sql: `
+      CREATE TABLE albums (
+        album_key TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+    `,
+    run: migrateAlbumAliasesV2,
+  },
 ];
 
 export function openDatabase(dbPath: string): DatabaseSync {
@@ -218,7 +295,12 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec('PRAGMA busy_timeout = 5000');
   if (dbPath !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA synchronous = FULL');
-  migrate(db);
+  try {
+    migrate(db);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   return db;
 }
 
@@ -230,11 +312,12 @@ function migrate(db: DatabaseSync): void {
   ) STRICT`);
   const appliedRows = db.prepare('SELECT version FROM schema_migrations').all() as Array<{ version: number }>;
   const applied = new Set(appliedRows.map((r) => r.version));
-  for (const migration of migrations) {
+  for (const migration of MIGRATIONS) {
     if (applied.has(migration.version)) continue;
     db.exec('BEGIN IMMEDIATE');
     try {
       db.exec(migration.sql);
+      migration.run?.(db);
       db.prepare('INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)').run(
         migration.version,
         migration.name,

@@ -15,6 +15,7 @@ import {
   unlink,
 } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { albumIdentityKey } from './album-name.js';
 import { sha256Hex } from './security.js';
 
 export type TargetFsErrorCode =
@@ -57,7 +58,7 @@ export function targetErrorMessage(code: TargetFsErrorCode | 'NO_SOURCE' | 'SOUR
     case 'NAME_CONTENT_CONFLICT':
       return '同一图集中已有同名但内容不同的文件，服务器未覆盖。';
     case 'ALBUM_NAME_COLLISION':
-      return '图集文件夹名与现有目录仅大小写不同，服务器未合并或改名。';
+      return '图集路径已被非目录或符号链接占用，服务器未写入。';
     case 'NO_SOURCE':
       return '没有可读取的已校验源副本，无法完成该目录的补齐。';
     case 'SOURCE_MISMATCH':
@@ -197,28 +198,38 @@ function albumPathChecked(root: string, albumName: string): string {
   return candidate;
 }
 
+async function findAlbumDirectory(root: string, albumName: string): Promise<string | null> {
+  const entries = await readdir(root, { withFileTypes: true });
+  const key = albumIdentityKey(albumName);
+  const matches = entries
+    .map((entry) => entry.name)
+    .filter((name) => albumIdentityKey(name) === key)
+    .sort((a, b) => {
+      // If a case-sensitive filesystem already has several aliases, reuse the
+      // exact stored spelling when present; otherwise pick deterministically.
+      if (a === albumName) return -1;
+      if (b === albumName) return 1;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+  if (matches.length === 0) return null;
+  const path = join(root, matches[0]!);
+  const info = await lstat(path);
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new TargetFsError('ALBUM_NAME_COLLISION', targetErrorMessage('ALBUM_NAME_COLLISION'), false);
+  }
+  return path;
+}
+
 /**
- * Ensures exactly `<root>/<albumName>` and rejects case-only aliases (even on
- * a case-sensitive host) so moving the data to Windows can never merge albums.
+ * Ensures one physical album directory. An existing directory whose name is
+ * an album-identity alias is reused as-is, never renamed or duplicated.
  */
 export async function ensureAlbumDirectory(rootCanonical: string, albumName: string): Promise<string> {
   const root = await ensureTargetRoot(rootCanonical);
   const candidate = albumPathChecked(root, albumName);
   try {
-    const entries = await readdir(root, { withFileTypes: true });
-    const lower = albumName.toLowerCase();
-    const matches = entries.filter((entry) => entry.name.toLowerCase() === lower);
-    if (matches.some((entry) => entry.name !== albumName)) {
-      throw new TargetFsError('ALBUM_NAME_COLLISION', targetErrorMessage('ALBUM_NAME_COLLISION'), false);
-    }
-    const exact = matches.find((entry) => entry.name === albumName);
-    if (exact) {
-      const info = await lstat(candidate);
-      if (info.isSymbolicLink() || !info.isDirectory()) {
-        throw new TargetFsError('ALBUM_NAME_COLLISION', '图集同名路径已被非目录或符号链接占用，未合并或改名。', false);
-      }
-      return candidate;
-    }
+    const existing = await findAlbumDirectory(root, albumName);
+    if (existing) return existing;
     try {
       await mkdir(candidate, { mode: 0o755 });
     } catch (error) {
@@ -226,7 +237,7 @@ export async function ensureAlbumDirectory(rootCanonical: string, albumName: str
     }
     const info = await lstat(candidate);
     if (info.isSymbolicLink() || !info.isDirectory()) {
-      throw new TargetFsError('ALBUM_NAME_COLLISION', '图集目录不可安全创建，未合并或改名。', false);
+      throw new TargetFsError('ALBUM_NAME_COLLISION', '图集路径已被非目录或符号链接占用，服务器未写入。', false);
     }
     return candidate;
   } catch (error) {
@@ -234,11 +245,11 @@ export async function ensureAlbumDirectory(rootCanonical: string, albumName: str
   }
 }
 
-export function formalPath(rootCanonical: string, albumName: string, originalName: string): string {
-  const root = resolve(rootCanonical);
-  const albumDir = resolve(root, albumName);
+/** Builds a checked formal path inside a directory already resolved as an album. */
+export function formalPathInAlbumDir(albumDirInput: string, originalName: string): string {
+  const albumDir = resolve(albumDirInput);
   const path = resolve(albumDir, originalName);
-  if (resolve(albumDir, '..') !== root || resolve(path, '..') !== albumDir) {
+  if (resolve(path, '..') !== albumDir) {
     throw new TargetFsError('NAME_CONTENT_CONFLICT', '媒体路径未通过根目录隔离校验，已拒绝写入。', false, 'PATH_ESCAPE');
   }
   return path;
@@ -263,29 +274,19 @@ export async function sha256File(path: string): Promise<{ size: number; sha256: 
 export type ExistingFormal =
   | { kind: 'missing' }
   | { kind: 'not-regular' }
-  | { kind: 'file'; size: number; sha256: string };
+  | { kind: 'file'; size: number; sha256: string; path: string };
 
 /** Cheap metadata-only lookup with the same no-symlink/album rules as inspectFormal. */
 export async function statFormal(
   rootCanonical: string,
   albumName: string,
   originalName: string,
-): Promise<{ kind: 'missing' } | { kind: 'not-regular' } | { kind: 'file'; size: number }> {
+): Promise<{ kind: 'missing' } | { kind: 'not-regular' } | { kind: 'file'; size: number; path: string }> {
   const root = await ensureTargetRoot(rootCanonical);
   try {
-    const entries = await readdir(root, { withFileTypes: true });
-    const lower = albumName.toLowerCase();
-    const matches = entries.filter((entry) => entry.name.toLowerCase() === lower);
-    if (matches.some((entry) => entry.name !== albumName)) {
-      throw new TargetFsError('ALBUM_NAME_COLLISION', targetErrorMessage('ALBUM_NAME_COLLISION'), false);
-    }
-    if (matches.length === 0) return { kind: 'missing' };
-    const albumDir = join(root, albumName);
-    const albumInfo = await lstat(albumDir);
-    if (albumInfo.isSymbolicLink() || !albumInfo.isDirectory()) {
-      throw new TargetFsError('ALBUM_NAME_COLLISION', '图集路径已被符号链接或非目录占用，拒绝跟随。', false);
-    }
-    const path = formalPath(root, albumName, originalName);
+    const albumDir = await findAlbumDirectory(root, albumName);
+    if (!albumDir) return { kind: 'missing' };
+    const path = formalPathInAlbumDir(albumDir, originalName);
     let info;
     try {
       info = await lstat(path);
@@ -294,7 +295,7 @@ export async function statFormal(
       throw error;
     }
     if (info.isSymbolicLink() || !info.isFile()) return { kind: 'not-regular' };
-    return { kind: 'file', size: info.size };
+    return { kind: 'file', size: info.size, path };
   } catch (error) {
     throw asTargetError(error);
   }
@@ -308,19 +309,9 @@ export async function inspectFormal(
 ): Promise<ExistingFormal> {
   const root = await ensureTargetRoot(rootCanonical);
   try {
-    const entries = await readdir(root, { withFileTypes: true });
-    const lower = albumName.toLowerCase();
-    const matches = entries.filter((entry) => entry.name.toLowerCase() === lower);
-    if (matches.some((entry) => entry.name !== albumName)) {
-      throw new TargetFsError('ALBUM_NAME_COLLISION', targetErrorMessage('ALBUM_NAME_COLLISION'), false);
-    }
-    if (matches.length === 0) return { kind: 'missing' };
-    const albumDir = join(root, albumName);
-    const albumInfo = await lstat(albumDir);
-    if (albumInfo.isSymbolicLink() || !albumInfo.isDirectory()) {
-      throw new TargetFsError('ALBUM_NAME_COLLISION', '图集路径已被符号链接或非目录占用，拒绝跟随。', false);
-    }
-    const path = formalPath(root, albumName, originalName);
+    const albumDir = await findAlbumDirectory(root, albumName);
+    if (!albumDir) return { kind: 'missing' };
+    const path = formalPathInAlbumDir(albumDir, originalName);
     let info;
     try {
       info = await lstat(path);
@@ -330,7 +321,7 @@ export async function inspectFormal(
     }
     if (info.isSymbolicLink() || !info.isFile()) return { kind: 'not-regular' };
     const digest = await sha256File(path);
-    return { kind: 'file', ...digest };
+    return { kind: 'file', ...digest, path };
   } catch (error) {
     throw asTargetError(error);
   }

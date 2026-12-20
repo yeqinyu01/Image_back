@@ -12,7 +12,7 @@
 .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --console=plain
 ```
 
-结果：**BUILD SUCCESSFUL；27 个 JVM 测试全部通过、0 failure / 0 error / 0 skipped**（默认模板 ExampleUnitTest/ExampleInstrumentedTest 已移除）。debug APK 生成成功。
+结果：**BUILD SUCCESSFUL**。2026-12-20 最新增量为 **6 个测试类、31 个 JVM 测试全部通过、0 failure / 0 error / 0 skipped**；第三阶段初次构建为 27 个，新增图集合并/逐张校验的 4 个纯逻辑测试详见本文末第 9 节。debug APK 生成成功。
 
 同时执行 `.\gradlew.bat :app:lintDebug --console=plain`：**lintDebug 通过，0 errors / 11 warnings**（剩余为版本可更新、Compose 参数顺序、生命周期自定义 lint 自身不兼容、依赖图标弃用等非阻断提示；VideoPreview/Media3 的 UnstableApi opt-in 等 6 个错误已修复）。最终包安装后再次启动、打开 Camera 图集验证无 FATAL EXCEPTION，服务器状态同步正常。
 
@@ -22,6 +22,8 @@
 | `ServerAddressTest` | 7 | IPv4/域名/端口规范化；拒绝 HTTPS、localhost/127、路径/查询/用户信息/非法主机/非法端口；存储地址往返；Unicode 图集名路由编码 |
 | `ApiClientTest`（MockWebServer） | 10 | `/health` 不带令牌；Bearer；状态项与 targets；标准错误包；可重试分类；非法响应；创建操作的幂等键/JSON 快照；PUT 原始字节、X-Chunk-SHA256、octet 类型；日志 cursor 与 batch-delete 数组；backfill PUT UTC ms；complete POST |
 | `PauseRequestTest` | 2 | 回归：两个值相同但引用不同的字符串 id 必须能清除停止请求，避免“继续后被旧停止请求立即再暂停”；另一操作 id 不清除当前请求 |
+| `OperationProgressTest` | 2 | 上传/结束/校验/校验中/可重试计数：前一张 DONE、下一张 REPLICATING、其余等待时 1→2 项已上传、1 项已结束/已校验、1 项校验中；DOUBTFUL/NOOP 计入已结束，只有 DONE 计入已校验，冲突不纳入重试 |
+| `UploadPipelineTest` | 2 | 严格每张流水线：第 1 张本地 COMPLETED 且服务器仍 WAITING/REPLICATING 时必须先等它，不能选择第 2 张上传；第 1 张 DONE 后才选第 2；失败不阻塞后续，全部终态返回 None |
 
 `grep`/测试报告复核的关键点为真实字节而不是 mock 成功：
 
@@ -148,3 +150,13 @@
 - 返回相册看到 `全部 69 / 未备份 19 / 已备份 50`；“已备份 50”筛选下卡片为绿色边框+已备份 1/1。后端重启后手机刷新仍保持 50 已备份/19 未备份，无崩溃、无 FATAL EXCEPTION，任务完成后前台服务退出。
 - 服务端：一个 by_count 操作 COMPLETED；50 个上传会话 COMPLETED、63 个分片（37 个单片 +13 个两片；13 个文件大于 4 MiB）；总字节 107,644,341，50 个媒体/50 个副本全部 VERIFIED、attempts=1、failed=0；永久日志 success=50。[后端记录](../../backEnd/docs/REAL_DEVICE_VERIFICATION.md)含手机设备侧 `sha256sum` 与后端 DB/正式文件 50/50 一致的证据。
 - 真机联调额外发现并修复后端 Worker 直接终态时 staging 未立即清理的问题（手机原文件/正式副本均无损），后端回归测试仍 25 个全通过。真机本轮只覆盖一个启用目标的全成功批次，多目标部分失败/暂停恢复/补齐/复核等由后端自动化及前序设备验收覆盖，未在真机重复。
+
+## 9. 2026-12-20 增量：逐张上传校验、实时任务计数与图集合并
+
+- App 版本升为 `1.1 (2)`；执行 `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain`：**BUILD SUCCESSFUL，6 个测试类、31 个 JVM 测试全通过，lint 0 errors / 11 warnings**。
+- 新 APK 25,001,866 B，SHA-256 `5392D4A53BB6F07DC304C82B5A0EA5BFDA8479915FBA428275FEBCCFFA8659D3`，已更新至 `dist/image-back-debug.apk`，与 `app/build/outputs/apk/debug/app-debug.apk` 哈希一致。
+- 引擎改为严格 upload-one/verify-one：每张 `complete` 成功后立刻取服务器快照并约 300 ms 轮询该项，只有该项 `DONE/DOUBTFUL` 才选下一张；恢复时本地 `COMPLETED` 但服务器未终态的项同样先补等。没有待上传项时约每 500 ms 轮询整体终态。
+- 任务页实时计数纯逻辑 `operationProgress`：已上传（本次已接收字节的 upload 项）、已结束（`DONE/DOUBTFUL/NOOP`）、已校验（`DONE` 且非 noop）、校验中（已上传但未结束）、有疑惑（可重试 `DOUBTFUL`）；任务状态标签在已上传等待回执时显示“校验中”，每项明细显示服务器写入 k/n。通知使用同一计数。
+- `OperationProgressTest` 2 项验证 1→2 已上传、1 已结束/已校验、1 校验中及失败/NOOP/冲突计数口径；`UploadPipelineTest` 2 项验证陈旧快照下不能越级上传下一张、第一张 DONE 后才选下一张、失败不阻塞后续。
+- App 侧已适配服务器返回的规范图集名（本地任务标题保留来源拼写），状态缓存仍按原图集别名；服务器迁移和真实库演练结果见 [后端验证记录第8节](../../backEnd/docs/VERIFICATION.md)。
+- 本次升级安装时 `adb devices` 列表为空（手机未连接），因此 v1.1 尚未写入手机；已保留原安装数据不受影响，待设备重新连接后可执行 `adb install -r dist\image-back-debug.apk` 覆盖安装。本轮没有在真机重跑完整逐张上传，真机行为验证以自动化/真实后端隔离测试为准，不能把旧 v1.0 的真机记录当作本次结果。

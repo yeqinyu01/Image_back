@@ -62,6 +62,7 @@ import com.example.image_back.data.local.PendingOperationWithItems
 import com.example.image_back.data.remote.TargetProgressDto
 import com.example.image_back.domain.LocalOperationState
 import com.example.image_back.domain.MediaKind
+import com.example.image_back.domain.operationProgress
 import com.example.image_back.ui.components.EmptyState
 import com.example.image_back.ui.components.PageHeader
 import com.example.image_back.ui.components.ToneBanner
@@ -109,7 +110,7 @@ fun TasksScreen(
             item {
                 ToneBanner(
                     icon = Icons.Rounded.Info,
-                    message = "“已上传”不等于“已备份”。只有后端确认所有启用目录都通过校验，任务项才会显示为已校验并让相册变绿。",
+                    message = "每张原文件上传完成后立即校验，任务统计随服务器确认实时更新。“已上传”不等于“已校验”；只有所有启用目录都通过校验，该项才计入已校验并让相册变绿。",
                 )
             }
             items(state.operations, key = { it.operation.localId }) { op ->
@@ -135,6 +136,7 @@ private fun chipStyle(op: PendingOperationWithItems, stopping: Boolean, otherSer
     val local = runCatching { LocalOperationState.valueOf(op.operation.localState) }.getOrDefault(LocalOperationState.FAILED)
     val scheme = MaterialTheme.colorScheme
     val statusColors = com.example.image_back.ui.theme.LocalBackupStatusColors.current
+    val progress = operationProgress(op.orderedItems)
     if (otherServer && local !in setOf(LocalOperationState.TERMINAL, LocalOperationState.FAILED)) {
         return ChipStyle("暂停 · 原服务器", scheme.surfaceVariant, scheme.onSurfaceVariant, Icons.Rounded.CloudOff)
     }
@@ -143,7 +145,17 @@ private fun chipStyle(op: PendingOperationWithItems, stopping: Boolean, otherSer
     }
     return when (local) {
         LocalOperationState.PREPARING -> ChipStyle("准备中", scheme.primaryContainer, scheme.onPrimaryContainer, Icons.Rounded.Sync)
-        LocalOperationState.UPLOADING -> ChipStyle("正在上传", scheme.primaryContainer, scheme.onPrimaryContainer, Icons.Rounded.CloudUpload)
+        LocalOperationState.UPLOADING -> {
+            val uploading = op.orderedItems.any {
+                it.action == "upload" && it.uploadState in setOf("UPLOADING", "QUEUED") &&
+                    it.serverItemState == "WAITING_UPLOAD"
+            }
+            if (!uploading && progress.validating > 0) {
+                ChipStyle("校验中", scheme.primaryContainer, scheme.onPrimaryContainer, Icons.Rounded.Sync)
+            } else {
+                ChipStyle("正在上传", scheme.primaryContainer, scheme.onPrimaryContainer, Icons.Rounded.CloudUpload)
+            }
+        }
         LocalOperationState.WAITING_REMOTE -> ChipStyle("等待服务器校验", scheme.primaryContainer, scheme.onPrimaryContainer, Icons.Rounded.Sync)
         LocalOperationState.PAUSED_USER -> ChipStyle("已手动暂停", scheme.secondaryContainer, scheme.onSecondaryContainer, Icons.Rounded.Pause)
         LocalOperationState.PAUSED_SYSTEM -> ChipStyle("系统暂停 · 可继续", scheme.secondaryContainer, scheme.onSecondaryContainer, Icons.Rounded.Pause)
@@ -182,10 +194,8 @@ private fun OperationCard(
     val otherServer = currentServerBaseUrl != operation.serverBaseUrl && (active || paused)
     val style = chipStyle(op, stopping, otherServer)
     var expanded by rememberSaveable(operation.localId) { mutableStateOf(active || paused || local == LocalOperationState.FAILED) }
-    val retryable = items.count {
-        it.serverItemState == "DOUBTFUL" && it.action != "conflict" && it.action != "noop"
-    }
-    val doneCount = items.count { it.serverItemState == "DONE" || it.serverItemState == "NOOP" }
+    val progress = operationProgress(items)
+    val retryable = progress.retryable
     val uploading = items.filter { it.action == "upload" && it.serverItemState == "WAITING_UPLOAD" }
     val overallFraction = run {
         var done = items.count { it.action != "upload" || it.uploadState == "COMPLETED" || it.serverItemState == "DONE" }
@@ -234,14 +244,22 @@ private fun OperationCard(
                 }
             }
             Spacer(Modifier.height(11.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                SummaryStat("全部", "${items.size} 项")
-                SummaryStat("已结束", "$doneCount 项")
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SummaryStat("全部", "${progress.total} 项")
+                SummaryStat("已上传", "${progress.uploaded} 项")
+                SummaryStat("已结束", "${progress.ended} 项")
                 SummaryStat(
                     "已校验",
-                    items.count { it.serverItemState == "DONE" && it.action != "noop" }.toString() + " 项",
-                    tint = if (local == LocalOperationState.TERMINAL) statusColor(ServerBackupState.GREEN) else MaterialTheme.colorScheme.onSurface,
+                    "${progress.verified} 项",
+                    tint = if (progress.verified > 0) statusColor(ServerBackupState.GREEN) else MaterialTheme.colorScheme.onSurface,
                 )
+                if (progress.validating > 0) {
+                    SummaryStat("校验中", "${progress.validating} 项", tint = MaterialTheme.colorScheme.primary)
+                }
                 if (retryable > 0) {
                     SummaryStat("有疑惑", "$retryable 项", tint = MaterialTheme.colorScheme.error)
                 }

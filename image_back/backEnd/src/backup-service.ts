@@ -15,6 +15,7 @@ import {
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { albumIdentityKey } from './album-name.js';
 import type { Clock } from './clock.js';
 import type { Diagnostic } from './diagnostics.js';
 import { AppError, Errors } from './errors.js';
@@ -121,6 +122,13 @@ export interface MediaRow {
   size_bytes: number;
   sha256: string;
   source_upload_id: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AlbumRow {
+  album_key: string;
+  display_name: string;
   created_at: number;
   updated_at: number;
 }
@@ -329,11 +337,39 @@ export class BackupService {
     return sqlGet<MediaRow>(this.db, 'SELECT * FROM media WHERE id = ?', id);
   }
 
+  private albumByKey(key: string): AlbumRow | undefined {
+    return sqlGet<AlbumRow>(this.db, 'SELECT * FROM albums WHERE album_key = ?', key);
+  }
+
+  /**
+   * Returns the one stored spelling for an album identity. Read paths never
+   * create an album; only createOperation registers a new identity.
+   */
+  private canonicalAlbumName(albumName: string): string {
+    return this.albumByKey(albumIdentityKey(albumName))?.display_name ?? albumName;
+  }
+
+  private resolveAlbumForWrite(albumName: string, now: number): string {
+    const key = albumIdentityKey(albumName);
+    const existing = this.albumByKey(key);
+    if (existing) return existing.display_name;
+    sqlRun(
+      this.db,
+      'INSERT INTO albums(album_key, display_name, created_at, updated_at) VALUES (?, ?, ?, ?)',
+      key,
+      albumName,
+      now,
+      now,
+    );
+    return albumName;
+  }
+
   private mediaByObject(albumName: string, originalName: string): MediaRow | undefined {
+    const canonicalAlbumName = this.canonicalAlbumName(albumName);
     return sqlGet<MediaRow>(
       this.db,
       'SELECT * FROM media WHERE album_name = ? AND original_name = ?',
-      albumName,
+      canonicalAlbumName,
       originalName,
     );
   }
@@ -518,6 +554,7 @@ export class BackupService {
       const enabled = this.enabledTargets();
       if (enabled.length === 0) throw Errors.noTargets();
       const now = this.now();
+      const albumName = this.resolveAlbumForWrite(input.albumName, now);
       const opId = randomId();
       sqlRun(
         this.db,
@@ -528,13 +565,13 @@ export class BackupService {
         idempotencyKey,
         input.mode,
         input.mode,
-        input.albumName,
+        albumName,
         input.requestedCount,
         now,
         now,
       );
       for (const item of input.items) {
-        this.createOperationItem(opId, item, enabled, now, settings);
+        this.createOperationItem(opId, { ...item, albumName }, enabled, now, settings);
       }
       const op = this.refreshOperationInTx(opId, now);
       this.diag.info('operation.created', {

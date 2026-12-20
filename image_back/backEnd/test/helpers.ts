@@ -243,14 +243,20 @@ export function operationItem(input: MediaInput, ordinal = input.ordinal ?? 0): 
 export async function createOperation(
   env: TestEnv,
   items: MediaInput[],
-  options: { mode?: 'manual' | 'by_count' | 'retry'; requestedCount?: number | null; key?: string } = {},
+  options: {
+    mode?: 'manual' | 'by_count' | 'retry';
+    requestedCount?: number | null;
+    key?: string;
+    albumName?: string;
+  } = {},
 ): Promise<any> {
   const mode = options.mode ?? 'manual';
+  const albumName = options.albumName ?? 'Camera';
   const response = await env.client('POST', '/api/v1/operations', {
-    albumName: 'Camera',
+    albumName,
     mode,
     requestedCount: mode === 'by_count' ? (options.requestedCount ?? items.length) : null,
-    items: items.map((item, index) => operationItem(item, index)),
+    items: items.map((item, index) => operationItem({ ...item, albumName: item.albumName ?? albumName }, index)),
   }, { 'idempotency-key': options.key ?? crypto.randomUUID() });
   return expectStatus(response, 201);
 }

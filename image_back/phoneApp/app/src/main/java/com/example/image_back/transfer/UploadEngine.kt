@@ -20,6 +20,7 @@ import com.example.image_back.data.settings.SettingsStore
 import com.example.image_back.domain.ApiProfile
 import com.example.image_back.domain.LocalOperationState
 import com.example.image_back.domain.MediaKind
+import com.example.image_back.domain.operationProgress
 import com.example.image_back.util.sha256Hex
 import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
@@ -256,35 +257,43 @@ class UploadEngine(
             }
 
             op = operations.get(localId) ?: return
-            val pendingUploads = op.orderedItems.filter { item ->
-                item.action == "upload" &&
-                    item.serverItemState == "WAITING_UPLOAD" &&
-                    item.uploadState !in setOf("COMPLETED", "FAILED")
+            // Strict per-item pipeline: an item whose bytes the server accepted
+            // must reach DONE or DOUBTFUL before the next upload starts. This
+            // also covers resume after a restart, because the local upload
+            // checkpoint may already be COMPLETED while verification is pending.
+            val step = nextUploadStep(op.orderedItems)
+            if (step is UploadStep.AwaitResolution) {
+                if (LocalOperationState.valueOf(op.operation.localState) != LocalOperationState.UPLOADING) {
+                    operations.setLocalState(localId, LocalOperationState.UPLOADING)
+                }
+                publishNotification(op, "等待服务器校验")
+                checkpoint(localId)
+                awaitUploadResolution(localId, step.ordinal)
+                continue
             }
-            if (pendingUploads.isNotEmpty()) {
+
+            if (step is UploadStep.Upload) {
                 if (LocalOperationState.valueOf(op.operation.localState) != LocalOperationState.UPLOADING) {
                     operations.setLocalState(localId, LocalOperationState.UPLOADING)
                 }
                 publishNotification(op, "正在上传原文件")
-                for (item in pendingUploads) {
-                    checkpoint(localId)
-                    try {
-                        uploadItem(localId, item.ordinal)
-                    } catch (e: OperationPaused) {
-                        throw e
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: ApiException) {
-                        if (e.code == "NOT_FOUND" && e.message.contains("操作")) throw e
-                        // A session-level rejection is recorded for this item.
-                        // The server snapshot (or its terminal log) is authoritative.
-                        operations.updateItem(localId, item.ordinal) {
-                            it.copy(uploadState = "FAILED", localError = e.userMessage())
-                        }
-                    } catch (e: Exception) {
-                        operations.updateItem(localId, item.ordinal) {
-                            it.copy(uploadState = "FAILED", localError = e.userMessage())
-                        }
+                checkpoint(localId)
+                try {
+                    uploadItem(localId, step.ordinal)
+                } catch (e: OperationPaused) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiException) {
+                    if (e.code == "NOT_FOUND" && e.message.contains("操作")) throw e
+                    // A session-level rejection is recorded for this item.
+                    // The server snapshot (or its terminal log) is authoritative.
+                    operations.updateItem(localId, step.ordinal) {
+                        it.copy(uploadState = "FAILED", localError = e.userMessage())
+                    }
+                } catch (e: Exception) {
+                    operations.updateItem(localId, step.ordinal) {
+                        it.copy(uploadState = "FAILED", localError = e.userMessage())
                     }
                 }
                 continue
@@ -312,7 +321,7 @@ class UploadEngine(
                     it.uploadState !in setOf("COMPLETED", "FAILED")
             }
             if (hasAgain) continue
-            waitPauseAware(localId, 1_500)
+            waitPauseAware(localId, REMOTE_POLL_INTERVAL_MS)
         }
     }
 
@@ -438,6 +447,41 @@ class UploadEngine(
             }
             operations.get(localId)?.let { publishNotification(it, "上传完成，等待服务器校验") }
             return
+        }
+    }
+
+    /**
+     * Fetches and persists the server snapshot immediately after each accepted
+     * upload, then waits only for that item to reach a terminal item state.
+     * Room updates on every poll, so the task page's uploaded/ended/verified
+     * counters advance while later items are still waiting to be uploaded.
+     */
+    private suspend fun awaitUploadResolution(localId: String, ordinal: Int) {
+        while (true) {
+            checkpoint(localId)
+            val current = operations.get(localId) ?: return
+            val serverOperationId = current.operation.serverOperationId ?: return
+            val dto = retrying(localId) { profile -> api.getOperation(profile, serverOperationId) }
+            val updated = operations.applyServerOperation(
+                localId,
+                dto,
+                preferredLocalState = LocalOperationState.UPLOADING,
+            ) ?: return
+            publishNotification(updated, "等待服务器校验")
+            val local = runCatching { LocalOperationState.valueOf(updated.operation.localState) }
+                .getOrDefault(LocalOperationState.FAILED)
+            val item = updated.orderedItems.firstOrNull { it.ordinal == ordinal } ?: return
+            val active = local in setOf(
+                LocalOperationState.PREPARING,
+                LocalOperationState.UPLOADING,
+                LocalOperationState.WAITING_REMOTE,
+            )
+            if (!active ||
+                item.action != "upload" ||
+                item.uploadState == "FAILED" ||
+                item.serverItemState in ENDED_SERVER_ITEM_STATES
+            ) return
+            waitPauseAware(localId, UPLOAD_RESULT_POLL_INTERVAL_MS)
         }
     }
 
@@ -596,6 +640,7 @@ class UploadEngine(
     private fun publishNotification(op: PendingOperationWithItems, phase: String) {
         val items = op.orderedItems
         val total = items.size.coerceAtLeast(1)
+        val progress = operationProgress(items)
         val current = items.firstOrNull {
             (it.uploadState == "UPLOADING" || it.uploadState == "QUEUED") &&
                 it.serverItemState == "WAITING_UPLOAD"
@@ -619,7 +664,8 @@ class UploadEngine(
                 active = true,
                 title = "正在备份 · ${op.operation.albumName}",
                 text = when {
-                    waiting -> "等待服务器复制与校验 · ${items.count { it.serverItemState == "DONE" }}/$total 已完成"
+                    waiting -> "等待服务器校验 · 已结束 ${progress.ended}/$total · 已校验 ${progress.verified}"
+                    progress.validating > 0 -> "已上传，等待校验 · 已结束 ${progress.ended}/$total · 已校验 ${progress.verified}"
                     op.operation.lastError != null -> "${op.operation.lastError} · 自动重试中"
                     else -> "$phase · 共 $total 项"
                 },
@@ -629,6 +675,9 @@ class UploadEngine(
     }
 
     private companion object {
+        const val UPLOAD_RESULT_POLL_INTERVAL_MS = 300L
+        const val REMOTE_POLL_INTERVAL_MS = 500L
+
         val NON_TRANSIENT_CODES = setOf(
             "CHUNK_REJECTED",
             "UPLOAD_STATE_INVALID",

@@ -67,7 +67,7 @@ npm start -- --data-dir D:\ImageBackData --host 192.168.1.20 --port 8787
 | `scripts/live-api-smoke.mjs` | 可重复的真实 TCP/HTTP 联调脚本：真实分片上传、复制、校验、复核、日志 |
 | `scripts/admin-ui-smoke.mjs` | 可选的真实浏览器管理页冒烟（使用本机 Chrome/Edge + `playwright-core`，无浏览器下载） |
 | `scripts/reset-admin.mjs` | 本机管理员口令遗忘重置工具 |
-| `test/` | 25 个 Vitest 自动化用例（真实 SQLite、真实临时目标目录、真实字节） |
+| `test/` | 29 个 Vitest 自动化用例（真实 SQLite、真实临时目标目录、真实字节） |
 | `docs/VERIFICATION.md` | 本阶段验证记录、修复和边界 |
 | `docs/REAL_DEVICE_VERIFICATION.md` | 后续 realme RMX3888 真机 50 张照片实测、逐字节核验与 staging 清理回归修复 |
 | `docs/OPERATIONS.md` | 部署、运维、故障排查、重置与升级 |
@@ -104,7 +104,8 @@ backEnd/
 - `complete` 流式重算**整文件** SHA-256 并核对大小；失败返回 `422 HASH_MISMATCH`，会话 `FAILED`，操作项 `DOUBTFUL`，**不创建 media/replicas/正式文件**。成功提交前不会把会话置为 `COMPLETED`；`complete` 重试幂等。
 - 每个启用目标独立副本行（`PENDING/COPYING/VERIFIED/FAILED`）。只有正式文件存在、复制字节数/整文件摘要等于媒体声明、且数据库提交 `VERIFIED` 后才计入 k/n。
 - 状态聚合只按**当前启用且未移除**的目标：`n≥1 && k=n` → `green`；`k<n` → `blue`；`n=0` → `unavailable`。从未上传的已知本地指纹返回 `blue, k=0, mediaId=null`，不会因为“服务器没记录”而当作成功或未知占位。
-- 同名同图集不同大小/摘要是 `NAME_CONTENT_CONFLICT`：不覆盖、不改名、不合并、不创建 success 副本；状态查询对该新指纹返回 `conflict=true, blue, k=0`，日志有疑惑列原名和原因。
+- **图集按身份合并**：名称经 Unicode 规范化和大小写折叠后相同的图集（例如 `Pictures`、`pictures`、`PICTURES`，以及常见的 Unicode 大小写/组合等价形式）属于同一个图集。首次登记时的拼写是持久化规范名；后续别名任务的操作、项和上传会话统一归到该规范名，复用同一 `media` 命名空间和同一个目标文件夹。目标端若已存在近似大小写的实际目录，直接复用其现有名称和内容，不改名、不删除，也不创建第二个副本夹。原文件名和原字节仍不改名、不压缩。
+- 合并后的同一图集内，同名但不同大小/摘要是 `NAME_CONTENT_CONFLICT`：不覆盖、不改名、不创建 success 副本；状态查询对该新指纹返回 `conflict=true, blue, k=0`，日志有疑惑列原名和原因。任意图集别名查询状态都解析到同一个规范媒体记录。
 - 日志 `successCount` 只计本次操作里**所有启用目标均 `VERIFIED`、且至少一个副本由本次操作实际校验完成**的媒体。部分完成/失败/冲突不计成功；全为 `noop` 的重复提交成功数为 0，只提示“无需重复写入”。有疑惑仅含 `{name, reason}`，其他提示仅在 `notes`；不返回哈希、大小矩阵、目录矩阵、内部错误码、宿主路径或令牌。
 
 ### 4.2 操作与重试
@@ -114,6 +115,7 @@ backEnd/
 - `action=upload`：新对象或没有可用已校验源/原 staging 的既有媒体；必有 `uploadSessionId`。`reuse` 只对缺失/失败启用目录登记或重试，不重写已 `VERIFIED` 的目录。`noop` 已全部校验。`conflict` 不写目标。
 - 普通副本可重试的目录错误默认最多 3 次尝试（2 s 基础指数退避 + ≤25% 抖动，普通上限 30 s）；权限/空间/源缺失/IO 耗尽次数后操作终态 `PARTIAL/FAILED` 并写日志。非重试冲突立即终态。手动重试是 App 发的新 key/新操作/新日志，只重试未完成目录。
 - Worker 运行在副本行租约上（数据库 `COPYING` + lease），复制/哈希不在数据库事务里。全局并发默认 4、单媒体多目录并发默认 2，可调。
+- 上传完成同一张后立即提交 `media`/副本需求并唤醒 Worker；该张的所有启用目标完成复制与整文件摘要验证后，操作快照中的该项即变为 `DONE`、`verifiedCount` 增加，不等待同任务其他项上传完。App 每传完一张立即读取快照并等该项 `DONE/DOUBTFUL` 后才发下一张。
 - 源优先是刚完整校验的 staging；否则按“启用目标优先、其他仍配置的已校验目标”选取实际文件。源缺失/读出错/内容不一致会撤销该源 `VERIFIED`，找下一个源；没有源时记为可重试 `NO_SOURCE`。
 - 上传完成后 staging 只有在至少一个 `VERIFIED` 副本存在且操作已终态时才清理；暂停、重启、失败不会丢可恢复断点。已 `VERIFIED` 的目录不重写（重启用目录另行的复核除外，见下）。
 - 既有媒体但所有已校验目录都没了且 staging 也丢失时，App 再创建操作会得到 `action=upload`，允许用新上传恢复；不会创建第二个 media 行。
@@ -139,6 +141,7 @@ backEnd/
 
 每次启动在 Worker 之前运行幂等对账：
 
+0. 先应用 SQLite 迁移（当前 schema v2）。v2 新增 `albums(album_key, display_name, created_at, updated_at)`，把旧库中大小写近似的图集名、操作/项/上传会话归并到最早出现的拼写并登记稳定身份；若两个别名下存在相同原文件名（无论字节是否相同）则拒绝升级并完整回滚，避免在未获管理员确认时覆盖。已升级库重开不会重复变更，旧 `VERIFIED` 状态和文件不重写。
 1. 旧 `COPYING` 租约转回可重试（重启用目录的复核回 `PENDING` 重新复核）；若有正式文件已链接但 DB 未标 `VERIFIED`，Worker 预检发现相同摘要后直接采用，不再写第二个文件。
 2. 清理目标 `.imageback/tmp` 的未完成临时文件；正式文件绝不删。
 3. 对每个未完成上传按分片账本对账：staging 末尾超出已提交字节的部分截断（模拟“追加了分片但未提交账本”的崩溃）；若已提交字节实际缺失/账本不连续，则会话 `FAILED`、项 `DOUBTFUL`，不会拿损坏安装成功。App 重连后从 `GET uploads/{id}` 的确认断点续传。
@@ -200,7 +203,7 @@ Android App 的完整契约是 [phoneApp/docs/API_CONTRACT.md](../phoneApp/docs/
 ```powershell
 npm run typecheck    # 含 src + test 严格 TypeScript 类型检查
 npm run build        # tsc → dist
-npm test             # 25 个 Vitest 集成用例
+npm test             # 29 个 Vitest 集成用例
 npm run verify       # 上述类型检查 + 构建 + 测试
 ```
 
@@ -224,5 +227,6 @@ node scripts/live-api-smoke.mjs
 - 重启用目录的复核是逐目录重新读取摘要；极大媒体量时首次启用可能需要时间，期间该目录不计绿色。复核/补齐/复制读取同一磁盘会共享 IO，不承诺吞吐数字。
 - 真机补充验收（realme RMX3888/Android 16）：实际通过局域网连接本后端，按数量备份 50 张图片成功，50/50 文件在手机与服务端 SHA-256 一致，详见 [docs/REAL_DEVICE_VERIFICATION.md](docs/REAL_DEVICE_VERIFICATION.md)。本轮发现并修复了 Worker 直接终结操作时 staging 延迟清理的问题，回归用例已加入。
 - 若管理员从系统外改动了正式文件，后端不会在普通状态查询时每轮重算所有文件；绿色表示“上次确认”，只有复核/重新启用目录/复制预检才会重新核对。被同名异内容篡改的文件不会被自动覆盖恢复。
+- 升级 v1 数据时若两个仅大小写不同的图集下存在同名原始文件，迁移会回滚并拒绝启动，不猜测应保留哪一份；需先备份并由管理员处理该冲突。Windows 磁盘本来无法同时存在仅大小写不同的两个实体文件夹，因此此边界主要针对从大小写敏感文件系统迁来的数据库。
 - 日志只存在单个 SQLite 库；删除是物理删除、无回收站。数据库备份/迁移需管理员在服务停止时自行复制 `data/`，不是云备份产品。
 - 管理页的诊断目录配置会做可写探针，但技术日志文件本身若后来被删除/权限变更，需修复目录并重启；不会回退写在目标备份目录里。
