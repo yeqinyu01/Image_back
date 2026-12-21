@@ -10,6 +10,8 @@ import {
   type Diagnostic,
   type RotatingLogStream,
 } from './diagnostics.js';
+import { LibraryService } from './library-service.js';
+import { LibraryThumbnailer } from './library-thumbnails.js';
 import {
   readRuntimeSettings,
   SETTINGS_KEY,
@@ -40,6 +42,8 @@ export const API_VERSION = 1;
  */
 export class BackendRuntime {
   readonly service: BackupService;
+  readonly library: LibraryService;
+  readonly thumbnails: LibraryThumbnailer;
   readonly auth: AuthService;
   readonly admin: AdminService;
   readonly replication: ReplicationWorker;
@@ -65,6 +69,8 @@ export class BackendRuntime {
     this.logStream = logStream;
     this.activeServer = activeServer;
     this.service = new BackupService(db, clock, dataDir, diag);
+    this.library = new LibraryService(db, dataDir, diag);
+    this.thumbnails = new LibraryThumbnailer(this.library, dataDir, diag);
     this.auth = new AuthService(db, clock, setupCode, diag);
     this.admin = new AdminService(db, clock, dataDir, this.auth, this.service, diag, activeServer);
     this.replication = new ReplicationWorker(this.service, diag);
@@ -93,6 +99,11 @@ export class BackendRuntime {
       } catch {
         // health/worker will surface target availability issues
       }
+    }
+    try {
+      await this.thumbnails.cleanupStaleWork();
+    } catch {
+      // Derived work files are best-effort cleanup; backup work must continue.
     }
     this.service.recoverSync(now);
     this.service.tickBackfill(now);

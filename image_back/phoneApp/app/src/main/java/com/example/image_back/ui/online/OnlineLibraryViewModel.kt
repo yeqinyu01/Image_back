@@ -489,7 +489,7 @@ class OnlineLibraryViewModel(private val container: AppContainer) : ViewModel() 
                         all += media
                     }
                     val next = page.nextCursor
-                    if (next == cursor) {
+                    if (isRepeatedPaginationCursor(cursor, next)) {
                         throw ApiException("INVALID_RESPONSE", 200, "在线图集分页游标没有前进", false)
                     }
                     cursor = next
@@ -665,6 +665,13 @@ class OnlineLibraryViewModel(private val container: AppContainer) : ViewModel() 
         private const val MAX_SNAPSHOT_PAGES = 1000
     }
 }
+
+/**
+ * A null nextCursor is the normal terminal page, including when the first page
+ * already contains the whole album. Only a repeated non-null token is a loop.
+ */
+internal fun isRepeatedPaginationCursor(previous: String?, next: String?): Boolean =
+    next != null && next == previous
 
 private fun Throwable.onlineMessage(): String = when (this) {
     is RestorePublishException -> message

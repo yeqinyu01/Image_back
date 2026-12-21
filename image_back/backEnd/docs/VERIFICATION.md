@@ -128,3 +128,62 @@ node dist/server.js --data-dir <临时目录>/data --host 0.0.0.0 --port 8799 --
 - 在真实运行库的停机副本上先演练 v1→v2：完整性 `ok`、外键违规 0；随后备份整个 `data/`（373 文件、850,866,927 B；DB 与抽样暂存 SHA-256 一致，备份位于仓库外 `C:\Apps\DeepSeek\backups\image_back-pre-v2-20261220-104715`）并升级真实库。
 - 真实库升级后：schema v2；5 个图集身份；一组大小写别名由 6+369 条合并为同一规范图集的 375 条媒体；总计 media632、replica632、operations6、logs6、upload_sessions632 不变；263 个 `VERIFIED`、369 个旧 `ALBUM_NAME_COLLISION` `FAILED` 保留；369 个 staging 文件、263 个目标正式文件保持不变；`PRAGMA integrity_check=ok`、外键违规 0。
 - 升级不自动重试旧失败项；用户在 App 对旧任务点“重试未完成项”时才创建新任务/日志，复用既有 staging 和已落盘文件。新后端已恢复运行并监听 `0.0.0.0:8787`，重启日志显示 `server.listening`，没有启动新的上传或补齐。
+
+## 9. 2026-12-21 在线图库只读后端：缩略图、Range 流与真实 App 联调
+
+### 9.1 最终验证结果
+
+最终在 `backEnd/` 执行：
+
+```powershell
+npm run verify
+```
+
+- `npm run typecheck`：严格 TypeScript（src+test）0 错误。
+- `npm run build`：`tsc -p tsconfig.build.json` → `dist/` 成功；真实进程 `node dist/server.js` 运行的即最终代码。
+- `npm test`：**12 个测试文件、39 个测试全部通过，0 failure / 0 skipped**。此前 29 项全部保留；新增 `test/library.test.ts` **10 项**。
+- 新增依赖固定为 `sharp 0.35.6`、`@ffmpeg-installer/ffmpeg 1.1.0`；`package-lock.json` 已更新。`test/fixtures/tiny-h264.mp4` 为测试用真实 H.264 夹具 4,911 字节。
+- 最终 Android debug APK 为 1.3 (4)，25,296,898 字节，SHA-256 `A05AA9D18E08D5C807EB27E1B9AC223164254C16CD67D1D5CAD8C9A1BDE4C95A`；App 侧 12 套件/52 测试通过，详见 [App 验证第 11 节](../../phoneApp/docs/VERIFICATION.md)。
+
+### 9.2 新增自动化覆盖（真实 SQLite、真实目标文件与真实 HTTP）
+
+| 测试 | 覆盖重点 |
+|---|---|
+| 认证目录与原件/缩略图 | 两个启用目标、真实 JPEG（Sharp 生成 96×64）+ 真实 H.264 MP4；规范图集/媒体 DTO 字段、计数、大小、SHA、稳定 ID/封面；Bearer 目录/缩略图/content/HEAD；管理员 Cookie 不替代；无令牌/错令牌不泄漏 ETag 或目标路径；完整 200/HEAD 头、开放/闭合/后缀 Range 与 If-Range 强 ETag匹配/失效、未知 range unit 忽略、416包络与 `Content-Range: bytes */size`；Sharp 输出 WEBP、FFmpeg 输出 JPEG；缓存只在私有 dataDir、二次命中不变；查看前后 DB 全表与目标树字节摘要完全相同。 |
+| 实时资格、多目标回退与只读 | 未登记的 manual 文件不计；删 A 目标正式文件仍从 B 的可读 VERIFIED 副本读取且 DB 仍 VERIFIED；停用但未移除的 B 仍可读；管理员移除 B 配置后停止使用（文件仍在且实际未删）；旧缩略图不能使失去来源的媒体继续可见；`LIBRARY_MEDIA_UNAVAILABLE`/`LIBRARY_ALBUM_UNAVAILABLE`；所有读取不改副本状态。 |
+| 规范名聚合与游标 | `Gamma/Alpha/Beta/ALPHA` 合成一个 Alpha（2 项）且仍只一个 `albums(alpha)`/2 个 media；图集与媒体 keyset 分页；删除已返回的边界项后旧游标继续不重不漏；单页末页 seq；非法/宿主机路径/错类型/错绑定游标/limit 422；根不存在图集 404。 |
+| 缩略图非致命 | 已验证的文本垃圾伪装 JPG/MP4：缩略图 404 `THUMBNAIL_UNAVAILABLE`，目录计数仍 2，原字节 content 仍 200；副本仍 VERIFIED；无异常/目标路径泄漏。 |
+| 范围/流中变化 | 在拿到已打开句柄后同长度改写：部分 Range 的内部流 `completed=false` 且客户端收到字节少于 Content-Length；另一项用真实 TCP HTTP（非 inject）200,000 字节，在 VERIFIED 后等长改写文件，完整 GET 返回 200 头、收到字节严格小于 200,000、`res.complete=false`、未触发正常 `end`，实际文件保持篡改后内容未被服务端修复/覆盖。 |
+| 缓存有界 | `IMAGEBACK_THUMBNAIL_CACHE_MB=1` + 9 张 512×512 随机噪声 JPEG 各生成 >100 KB WebP；总缓存最终 ≤1 MiB 且文件数少于9，证明确实按 mtime LRU 淘汰，而非只声明上限。 |
+| 基础设施失败不伪装空库 | 上传后把唯一目标根目录改名并放入同名普通文件：albums/媒体目录/content/thumbnail 全部 **503 TARGET_UNAVAILABLE retryable=true**；恢复目录后无需重启/不重扫即回到列表且原内容 200。另把根目录直接改名移走（ENOENT）也断言 albums 503 可重试并恢复。 |
+| 目录替换逃逸拒绝 | 把真实 `Linked` 目录改名留存，在原路径创建指向目标外同名文件的 NTFS junction：albums 为成功空列表，媒体 content 404；移除 junction 并恢复真实目录后目录重新可见。 |
+| moov-at-end 视频真实缩略图 | 测试运行时用自带 FFmpeg 生成 1280×720、8s、H.264、CRF8、约6.8MB 非 faststart MP4；断言顶层 `moov` 偏移大于 `mdat`（索引在 EOF），经真实上传复制/VERIFIED 后缩略图 200 JPEG >1KB，私有 work 目录清空，原 content 仍逐字节等于输入。 |
+
+### 9.3 只读实现与审查中修好的问题
+
+- 新增 `src/library-service.ts`、`library-http.ts`、`library-thumbnails.ts`，接入 `http.ts`/`runtime.ts`，错误码加入 `LIBRARY_*`/`RANGE_NOT_SATISFIABLE`/`THUMBNAIL_UNAVAILABLE`。没有新增业务表/数据库迁移；`albums/media/replicas/backup_targets` 只 SELECT，派生缩略图只写 `data/derived/thumbnails`。
+- **流校验假成功（高）**：只读审查用真实 TCP 发现原先每块立刻发出、末尾仅 destroy stream，声明 Content-Length 的客户端已收满 N 字节会认为完整成功。已改为 verifier 暂扣最新 64 KiB 块，`flush` 核验计数/身份和完整 SHA 成功才发出；失败时 pipeline 销毁输出且路由 `reply.raw.destroy()`。新增真实 TCP 断言字节不足、未正常 end、`res.complete=false`。
+- **缩略图按路径重开（高）**：原实现只校验句柄，Sharp/FFmpeg 却按路径重开，有替换/逃逸窗口。图片已改为从同一已校验 `FileHandle` 的 ReadStream 喂给 Sharp 的 input-less pipeline；视频把该句柄原始字节复制到私有随机临时快照（`derived/thumbnail-work`），FFmpeg 只接收服务端临时路径（协议仅 file），成功/失败都立即删除；生成后再次 fstat 核验原句柄身份。解码器不接收用户路径，也不把临时快照当缓存或在线来源。二次只读复核发现最初 stdin pipe 方案会让 moov-at-end 的正常手机视频缩略图失败，已用上述可寻址快照修正并加 6.8MB 非 faststart 真实 H.264 回归（先断言 moov 偏移在 mdat 之后、`moov atom` 位于 EOF，再上传/生成 JPEG，最后确认临时目录为空）；全部测试通过。
+- **基础 I/O 错误被吞成空库（中）**：区分“文件消失/非普通/大小不符（资格失败）”与 EACCES/EIO/EMFILE/卷失效等基础设施错误；无任何可看项且出现后者时返回可重试 503，部分仍可读则相对其快照展示。增加目标根故障回归。
+- **打开前后路径 TOCTOU（中）**：打开后追加 realpath 仍在该目标根和正式图集目录、当前路径 lstat 非链接且与句柄 dev/ino 一致；打开前仍保留 lstat/fstat/read probe。静态 NTFS junction 替换测试通过；恶意本地并发在打开窗口内精确换回仍无通用目录 fd 级别的完全原子保证，作为同一主机可信管理员/文件权限内的剩余风险。
+- **全局 HEAD 回归（低）**：未关闭 Fastify 全局自动 HEAD；只对 content GET 使用 `exposeHeadRoute:false` 并显式增加 content HEAD，其余既有 GET 的 HEAD 保持，新测试覆盖 `/health` HEAD 200 与 content HEAD 长度/无体。
+- **目录 HEAD 与根目录消失（二次复核）**：三个库只读元数据/缩略图 GET 也显式 `exposeHeadRoute:false`，带正确 Bearer 的 HEAD 为 404（只有 content 可 HEAD），`/health` 自动 HEAD 保留；目标根 `realpath/stat/readdir` 的 ENOENT/ENOTDIR 等所有根级失败一律视为基础设施不可用，根被移走/卸载时返回可重试 503 而不是成功空库，新增“目录直接移走”和“普通文件占位”两种故障测试。一个目标失败而另一健康目标仍有可读媒体时采用文档中的保守子集降级（展示已确认可读项），不是把整个图库宣告为空。
+- **其它**：未知 Range unit 按 RFC 忽略（bytes 的非法语法仍416）；缓存首次计量竞态导致重复计数已修为首个生成前测量、之后按任务记账；缓存读取加独立有界信号量，等待队列有超时，避免大量并发命中/等待无界。并发/队列/恶意解码极端规模仍未压测（见边界）。
+
+### 9.4 真实正式后端 + Android 37 模拟器端到端
+
+- 说明：本节完整模拟器联调使用当轮正式后端构建；随后二次只读复核又修了“moov-at-end 视频缩略图需可寻址临时快照”“三个元数据/缩略图 HEAD 必须404”“目标根ENOENT应503”三处，最终后端以 39 项自动化测试（含 6.8MB 非 faststart 真实 H.264 与根移走故障）复验，没有再重复一遍完整 App 模拟器流程。下面的 UI/保存/哈希/绿色结果仍是同一契约与同一最终 App 1.3 (4) 的真实记录，最终后端增量由自动化覆盖。
+- 环境为 Windows + API37 AVD，**隔离临时** `data/`（不打开仓库运行库/用户生产库），两个真实临时目标、最终 `dist/server.js`、端口 8798。通过正式上传 API 真正写入 2 张 JPEG（31,887 / 48,583 B）和 1 段 H.264 MP4（5,800,284 B，8秒 1280×720）；`media=3、replicas=6、VERIFIED=6、operations=1、backup_logs=1、upload_sessions=3`、staging 空。**不是临时契约服务或 mock**。
+- 最终 App 从清数据重新配置 `10.0.2.2:8798` 与一次性客户端令牌：目录显示“Library E2E、3 项、图片2·视频1、5.6MB”。清空后端 derived 与 App 在线缓存后，最终后端真实生成 2 个 WebP+1 个 JPEG（来自 JPEG 与 FFmpeg抽帧），App 三列网格与视频帧正常。
+- App 图片预览实际 `GET content` 200 并显示原图；视频 ExoPlayer 实际播放到 3.56s 画面；拖至末尾显示 8/8 时 trace 对 content 返回 **206**。最终进程直接 TCP 复核 HEAD/200、Range100-199→206 与 `Content-Range`、越界→416、强 ETag/no-store、未认证401。
+- 单项：保存 `e2e-harbor.jpg` → Room `COMPLETED/SAVED`、received31887、MediaStore id40、`Pictures/Library E2E/`、文件 SHA-256 与正式记录一致。
+- 整本：在真实后端首次发现 App 1.2 游标缺陷（`nextCursor=null` 首页被误判未前进）；App 修为只拒绝重复非空游标并升1.3(4)，加4项测试。最终确认清单3项(2图1视频)5.6MB，保存结果 **2 项新保存+1项已存在**；Room 视频id43、sunrise图id44、harbor已存在id40；系统路径 `Movies/Library E2E/…mp4`、`Pictures/Library E2E/…jpg`；拉回视频与sunrise SHA-256均与真实后端记录匹配，无 ZIP。
+- 本地图集自动出现 `Library E2E` 3项，打开后自动 `POST /api/v1/media/status` 200，三项最终绿色 **已备份 2/2**（两个目标都VERIFIED）。最终后端状态仍为上面的一组计数，没有因目录/缩略图/播放/保存新增 operation/upload/log；保存没有写服务器状态。
+- 证据截图：[真实后端在线网格](../../phoneApp/docs/screenshots/24-real-backend-online-grid.png)、[整本保存结果](../../phoneApp/docs/screenshots/25-real-backend-batch-saved.png)、[恢复后本地绿态](../../phoneApp/docs/screenshots/26-real-backend-restored-green.png)、[真实后端原图预览](../../phoneApp/docs/screenshots/27-real-backend-image-preview.png)。详细过程见 [App 验证第 11 节](../../phoneApp/docs/VERIFICATION.md)。
+
+### 9.5 未验证边界与清理
+
+- 上述为 **Windows + Android 37 模拟器**最终验证；未在实体手机、其他 Android/OEM 版本验收，不声称全部 AC-22～AC-32 或全机型完成。未重跑用户生产数据的在线浏览；隔离真实后端联调不等同生产部署。
+- 没有做万项/十万级媒体与数十 GB 视频压测；没有对真实 EACCES/EMFILE/断卷全部物理注入（以目标根故障、目录替换、等长篡改、损坏媒体等测试覆盖逻辑）；没有验证所有图片/视频容器、HEIC/AVIF、异常媒体资源上限、持续恶意解码。`@ffmpeg-installer/ffmpeg 1.1.0` 为较旧 LGPL 构建，可 `IMAGEBACK_FFMPEG_PATH` 换受维护版本；详细安全/性能边界见 README 第8节。
+- 未在 UI 注入整本保存取消/进程强杀/磁盘不足/同名异内容冲突；App 的恢复状态机/JVM测试与后端Range/416/流失败测试分别覆盖，仍是后续真机与规模验证项。
+- 验收结束关闭临时后端（8798）和 AVD；临时 `%TEMP%/imageback-library-e2e` 数据、目标、日志、生成媒体、拉取 Room 副本均未写入仓库；仓库只保留源码/测试/文档/截图与本地构建 APK。

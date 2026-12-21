@@ -1,7 +1,6 @@
-# App ↔ 后端 v1 接口约定（App 已完成编码侧的约定）
+# App ↔ 后端 v1 接口约定
 
-> 本文件描述 `phoneApp` **当前已经实现并测试的客户端契约**。第三阶段没有实现后端；真实后端需按此约定提供接口，或在联调前与本文件、[ApiModels.kt](../app/src/main/java/com/example/image_back/data/remote/ApiModels.kt) 及客户端测试同步修改。  
-> 临时验收桩不属于项目后端，其代码不在仓库内。
+> 本文件描述 `phoneApp` 与正式后端 [backEnd](../../backEnd/README.md) **当前共同实现的 v1 契约**。第 1～9 节是此前已完成的后端/App 基线；第 10 节在线图库由 App 1.2 (3) 首次编码、正式后端随后实现，并在 2026-12-21 用最终 App 1.3 (4) + 真实正式后端完成 Android 37 模拟器主链路联调。发现/修复记录见 [App 验证第 11 节](VERIFICATION.md)。更早的临时验收桩不属于项目后端，其代码不在仓库内，仅作为 App 第 10 节历史验证记录。
 
 ## 1. 基础约定
 
@@ -364,7 +363,7 @@ Authorization: Bearer <token>
 
 ## 10. 在线图库只读/原文件契约（IB-REQ-001 v1.1）
 
-> **实现状态：Android App 1.2 (3) 已按本节编码；正式后端目前尚未实现这些路由。** 本轮仅在 Android 37 模拟器用临时契约服务验证 App，不表示 `../backEnd` 已提供在线图库，也不表示已完成正式后端/真机联调。实现后仍须用真实已校验副本、真实后端目录和真实文件验证。
+> **实现状态：双端已实现并完成 Android 37 模拟器 + 真实正式后端联调（2026-12-21）。** App 最终版本为 1.3 (4)（修复了单页整本保存对 `nextCursor=null` 的误判）；正式后端 `backEnd/src/library-*.ts` 提供目录、认证缩略图和原文件流。验证使用隔离临时数据目录、两个真实临时目标和真实 JPG/MP4，不涉及用户生产数据；未做实体手机验收。真实副本、实际可读资格、源文件变更中止、缩略图解码、保存后 SHA-256 与恢复绿色均有模拟器/自动化记录，仍不等同于所有 Android 版本、OEM、媒体格式或性能场景全部验收。
 
 ### 10.1 共同约定
 
@@ -447,4 +446,4 @@ Authorization: Bearer <token>
 
 - “保存到手机”不是后端接口：App 在 `confirmSave` 前做容量预检，把固定清单写入 Room v2 `restore_tasks/restore_items`，启动独立 `RestoreForegroundService`；下载→校验→系统图集发布完全本地，服务器无需下载/保存端点。保存不新增 `operations`、上传会话或 `backup_logs`，也不自动调用状态写回。
 - 保存成功后 App 仅刷新本地 MediaStore 与既有 `POST /api/v1/media/status` 状态确认；若服务端仅部分目录已校验，该项继续按原规则显示蓝色 `k/n`。用户可重试的是本地失败项，不创建服务器重试操作，除非用户之后在本地图集主动发起原备份重试。
-- App 已编码的契约测试覆盖：Bearer 目录与视频 Range 头、路径/游标编码、无令牌 URL、DTO 严格性、416/404 错误映射、Range 决策、恢复进度和容量预检。正式后端实现前，`/api/v1/library` 的 404 是预期而不是 App 缺陷；后端实现后须按本节、`docs/VERIFICATION.md` 第 10 节和 IB-REQ-001 AC-22～AC-32 完成真实联调。
+- 契约测试覆盖：Bearer 目录与视频 Range 头、路径/游标编码、无令牌 URL、DTO 严格性、416/404 错误映射、Range 决策、恢复进度和容量预检。正式后端已按本节完成真实联调；App 和真实后端的验证证据见 [App 验证第 11 节](VERIFICATION.md)、[后端验证第 9 节](../../backEnd/docs/VERIFICATION.md) 及 IB-REQ-001 AC-22～AC-32。正式接口已不再预期根路由 404；未知路由仍按统一错误包络返回 `NOT_FOUND`。真实保存后端到端实测仅覆盖模拟器中的 2 图片（JPEG）+ 1 视频（H.264/MP4）；实体手机与其他格式/故障注入仍是未验证边界。

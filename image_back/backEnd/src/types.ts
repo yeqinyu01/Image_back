@@ -134,6 +134,39 @@ export interface VerificationDto {
   findings: string[];
 }
 
+/** Read-only online library DTOs (API contract section 10). */
+export interface LibraryAlbumDto {
+  albumId: string;
+  name: string;
+  availableCount: number;
+  imageCount: number;
+  videoCount: number;
+  totalBytes: number;
+  coverMediaId: string | null;
+}
+
+export interface LibraryAlbumPageDto {
+  items: LibraryAlbumDto[];
+  nextCursor: string | null;
+}
+
+export interface LibraryMediaDto {
+  mediaId: string;
+  originalName: string;
+  mediaKind: MediaKind;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  dateAdded: number | null;
+  durationMs: number | null;
+}
+
+export interface LibraryAlbumMediaPageDto {
+  album: LibraryAlbumDto;
+  items: LibraryMediaDto[];
+  nextCursor: string | null;
+}
+
 export interface TargetHealth {
   ok: boolean;
   message: string | null;

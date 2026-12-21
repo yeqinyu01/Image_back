@@ -17,6 +17,10 @@ export type ErrorCode =
   | 'TARGET_NO_SPACE'
   | 'TARGET_IO_ERROR'
   | 'BATCH_LIMIT_EXCEEDED'
+  | 'LIBRARY_ALBUM_UNAVAILABLE'
+  | 'LIBRARY_MEDIA_UNAVAILABLE'
+  | 'THUMBNAIL_UNAVAILABLE'
+  | 'RANGE_NOT_SATISFIABLE'
   | 'CSRF_FAILED'
   | 'RATE_LIMITED'
   | 'INTERNAL_ERROR';
@@ -25,13 +29,21 @@ export class AppError extends Error {
   readonly code: ErrorCode;
   readonly statusCode: number;
   readonly retryable: boolean;
+  readonly headers: Readonly<Record<string, string>>;
 
-  constructor(code: ErrorCode, statusCode: number, message: string, retryable: boolean) {
+  constructor(
+    code: ErrorCode,
+    statusCode: number,
+    message: string,
+    retryable: boolean,
+    headers: Readonly<Record<string, string>> = {},
+  ) {
     super(message);
     this.name = 'AppError';
     this.code = code;
     this.statusCode = statusCode;
     this.retryable = retryable;
+    this.headers = headers;
   }
 }
 
@@ -88,6 +100,24 @@ export const Errors = {
   },
   batchLimit(): AppError {
     return new AppError('BATCH_LIMIT_EXCEEDED', 422, '单次最多删除 500 条日志，请分批处理', false);
+  },
+  libraryAlbumUnavailable(message = '在线图集已没有可读取的已校验副本'): AppError {
+    return new AppError('LIBRARY_ALBUM_UNAVAILABLE', 404, message, false);
+  },
+  libraryMediaUnavailable(message = '该媒体已没有可读取的已校验正式副本'): AppError {
+    return new AppError('LIBRARY_MEDIA_UNAVAILABLE', 404, message, false);
+  },
+  thumbnailUnavailable(message = '这个文件的缩略图暂时无法生成，仍可查看或保存原文件'): AppError {
+    return new AppError('THUMBNAIL_UNAVAILABLE', 404, message, false);
+  },
+  rangeNotSatisfiable(sizeBytes: number): AppError {
+    return new AppError(
+      'RANGE_NOT_SATISFIABLE',
+      416,
+      '请求的字节范围无效或超出文件大小',
+      false,
+      { 'Content-Range': `bytes */${sizeBytes}` },
+    );
   },
   csrf(message = '管理员请求缺少有效的 CSRF 令牌'): AppError {
     return new AppError('CSRF_FAILED', 403, message, false);

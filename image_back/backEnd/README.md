@@ -2,7 +2,7 @@
 
 这是 `phoneApp` 已编码 v1 接口的**真实后端实现**：Node.js 24、TypeScript、Fastify、Node 内置 SQLite（WAL）、本机文件系统。它不是验收桩，也不在仓库里依赖任何模拟后端。
 
-> **在线图库：Android App 已编码，后端待实现（2026-12-21）：** 已更新[需求分析报告 v1.1](../document/照片备份需求分析报告.html)与[技术设计说明书 v0.2](../document/照片备份技术设计说明书.html)，App v1.2 (3) 也已按 [App 侧契约第 10 节](../phoneApp/docs/API_CONTRACT.md)编码调用只读在线图库。**本节描述的后端仍未编码这些能力，当前没有 `/api/v1/library` 路由，也未修改数据库或备份文件**；下面描述的是现有已实现服务，不能把模拟器临时契约服务验收当作正式后端联调。
+> **在线图库后端已实现并完成真实联调（2026-12-21）：** 正式后端已按 [App 侧契约第 10 节](../phoneApp/docs/API_CONTRACT.md)提供 `/api/v1/library` 图集/媒体目录、认证缩略图、原文件 GET/HEAD、强 ETag、Range/If-Range 与可重试错误。只读视图从现有 `albums/media/replicas/backup_targets` 与实时可读的 VERIFIED 正式副本派生，不新增数据库表、不改备份状态机。最终 Android App 1.3 (4) 已与隔离数据目录的真实正式后端在 Android 37 模拟器完成浏览、真实缩略图、视频 Range、单项/整本原样保存和恢复后重新确认；未做实体手机验收。实现与验证详见[验证记录第 9 节](docs/VERIFICATION.md)。
 
 核心链路为：
 
@@ -59,6 +59,8 @@ npm start -- --data-dir D:\ImageBackData --host 192.168.1.20 --port 8787
 
 环境变量：`IMAGEBACK_DATA_DIR`、`IMAGEBACK_HOST`、`IMAGEBACK_PORT`、`IMAGEBACK_SETUP_CODE`（仅未配置管理员时有效）、`IMAGEBACK_DIAG_LEVEL`（`info` 默认）、`IMAGEBACK_TRACE_REQUESTS=1`（可选 HTTP 方法/路由/状态/远端地址访问摘要，不记录请求头、令牌或正文）。正常生产建议不开启 trace。
 
+在线缩略图可选配置：`IMAGEBACK_THUMBNAIL_CACHE_MB`（默认 256，范围 1～16384）、`IMAGEBACK_THUMBNAIL_CONCURRENCY`（生成并发，默认 2，范围 1～8）、`IMAGEBACK_THUMBNAIL_READ_CONCURRENCY`（缓存读取并发，默认 8，范围 1～32）、`IMAGEBACK_THUMBNAIL_TIMEOUT_MS`（单次生成/排队超时，默认 15000）、`IMAGEBACK_FFMPEG_PATH`（可指定较新的 FFmpeg 可执行文件覆盖 npm 自带版本）。管理员页面目前不暴露这些环境选项。
+
 ## 2. 交付内容
 
 | 路径 | 说明 |
@@ -69,12 +71,14 @@ npm start -- --data-dir D:\ImageBackData --host 192.168.1.20 --port 8787
 | `scripts/live-api-smoke.mjs` | 可重复的真实 TCP/HTTP 联调脚本：真实分片上传、复制、校验、复核、日志 |
 | `scripts/admin-ui-smoke.mjs` | 可选的真实浏览器管理页冒烟（使用本机 Chrome/Edge + `playwright-core`，无浏览器下载） |
 | `scripts/reset-admin.mjs` | 本机管理员口令遗忘重置工具 |
-| `test/` | 29 个 Vitest 自动化用例（真实 SQLite、真实临时目标目录、真实字节） |
+| `test/` | 39 个 Vitest 自动化用例（真实 SQLite、真实临时目标目录、真实字节；含在线图库 10 项） |
 | `docs/VERIFICATION.md` | 本阶段验证记录、修复和边界 |
 | `docs/REAL_DEVICE_VERIFICATION.md` | 后续 realme RMX3888 真机 50 张照片实测、逐字节核验与 staging 清理回归修复 |
 | `docs/OPERATIONS.md` | 部署、运维、故障排查、重置与升级 |
 | `docs/ADMIN_API.md` | 管理员 HTTP 接口与错误约定 |
 | `docs/screenshots/` | 真实浏览器管理页截图 |
+
+后端新增依赖 `sharp 0.35.6`（图片 WebP 缩略图，按 EXIF 自动摆正、不放大、默认剥离元数据）和 `@ffmpeg-installer/ffmpeg 1.1.0`（npm 分平台捆绑 FFmpeg 可执行文件，抽取早期视频帧为 JPEG）；两包都有平台二进制，`npm install` 后在 `backEnd/node_modules` 内自包含。
 
 ## 3. 数据与目录
 
@@ -152,6 +156,18 @@ backEnd/
 
 `scripts/reset-admin.mjs` 只删除 `admin_password` 与 `admin_sessions`；不动客户端令牌、备份状态/文件和用户日志。重启后控制台会显示新的一次性设置码。
 
+### 4.6 在线图库只读视图、缩略图与原文件流
+
+- 新增路由只有 `GET /api/v1/library/albums`、`GET /api/v1/library/albums/{albumId}/media`、`GET /api/v1/library/media/{mediaId}/thumbnail`、`GET/HEAD /api/v1/library/media/{mediaId}/content`。全部逐次验证现有 Client Bearer；管理员 Cookie 不能代替，错误响应沿用标准包络。在线浏览/下载不调用状态写入，不创建 operation、upload、replica 或 backup log；唯一允许的写入是私有派生缩略图缓存。
+- `LibraryService` 不另建业务表或新数据库：读取 `albums` 的规范 `album_key/display_name`、`media` 的已校验元数据，以及当前未移除目标上 `VERIFIED`、`verified_at` 非空、`verified_size/verified_sha256` 与媒体记录相等的副本。停用但未移除的目标仍可作为只读来源；已移除目标不参与。候选按启用目标优先、最近校验、目标 ID 排序。
+- 每个目录、每个查看资格请求都实时做文件系统检查：目标根 `realpath` 必须仍等于保存的规范路径；按规范图集身份定位真实目录并拒绝符号链接/非目录；正式文件 `lstat` 必须是非符号链接的普通文件且大小相等；随后实际只读打开、`fstat` 核对身份和大小、读取 1 字节探针，并在打开后再次 `realpath`/`lstat` 确认文件仍位于该目标根和正式图集目录内。不可读/缺失/大小不符只是该候选不合格，不修改副本状态或颜色。候选全部不合格时内容/缩略图返回 `404 LIBRARY_MEDIA_UNAVAILABLE`，无可用媒体的图集返回 `404 LIBRARY_ALBUM_UNAVAILABLE`。
+- 若没有任何可查看项且检查过程出现权限、I/O、文件描述符耗尽、卷失效等非“消失/普通文件不合格”错误，返回 `503 TARGET_UNAVAILABLE`（`retryable=true`），不会以成功的空数组或不可恢复 404 冒充“没有照片”。只要其他来源仍可读，仍可显示其余可查看项。
+- 在线图集按 `albums.album_key` 归并，名称只返回持久化的规范拼写；每个媒体只返回一次，计数只来自当前实际可读的 VERIFIED 正式副本。封面取最新可查看图片，没有图片时取最新可查看视频。图集按稳定规范键排序；媒体按 `media.created_at`（服务端登记时间）倒序、ID 倒序稳定排序；`dateAdded` 返回该登记时间，`durationMs` 暂为 `null`，不伪造拍摄时长。分页是 keyset 不透明游标，包含图集/媒体边界且绑定图集；删除边界项后旧游标仍不重不漏，非法/错类型游标为 `422 INVALID_INPUT`，`limit` 为 1～100。`albumId` 是规范键的 SHA-256 派生不透明 URL-safe ID；`mediaId` 是已有随机 UUID，都不含文件路径。
+- 原文件完整 `GET` 为 200；`Range` 支持 `bytes=start-end`、`bytes=start-`、`bytes=-suffix`（单段）。满足时 206、`Content-Range: bytes start-end/size`、准确 `Content-Length`；起始超出大小、反向、多段、后缀 0 等字节范围错误返回 416 `RANGE_NOT_SATISFIABLE` 和 `Content-Range: bytes */size`；未知 range unit 按 HTTP 规范忽略并回完整 200。`If-Range` 只对强 ETag `"<sha256>-<size>"` 精确匹配时继续范围，不匹配回完整 200。`HEAD` 返回与 GET 相同的长度/ETag/范围状态头但无响应体。原件头含 `Accept-Ranges: bytes`、`Cache-Control: private, no-store`、准确 MIME、`X-Content-Type-Options: nosniff`、`Content-Disposition` 原名（ASCII 回退 + RFC 5987）；不压缩、不转码。
+- 响应使用已经打开且校验过的文件句柄流式发送，带 backpressure、64 KiB 高水位和 64 KiB 暂扣尾部。最后一个块在 `flush` 通过“实际字节数、前后身份/大小/时间、完整响应 SHA-256”检查前不交出；任一失败会中止 HTTP 连接，客户端收到的字节数小于已声明的 `Content-Length`，不会把已篡改内容当作完整 200/206。完整响应在流式发送时顺带复算整文件 SHA-256；部分 Range 只做身份/长度检查（不为此重读整文件）。响应开始后不改选其他副本；读取异常只写不含路径/令牌的诊断事件 `library.content_stream_aborted`。源文件在打开前消失或大小不符可尝试同一媒体的下一个合格 VERIFIED 候选；任何分支都不调用 staging 或未校验文件。
+- 缩略图仅从同一已打开、已校验的正式文件句柄派生：图片用 Sharp/libvips 从该句柄读流解码，按 EXIF 摆正、长边最多 512 px、不放大、输出无元数据 WebP。视频先把该句柄的原始字节流式复制到 `<dataDir>/derived/thumbnail-work/` 下的随机私有临时快照，关闭后把这份**可寻址**快照交给受控 FFmpeg 子进程并输出早期一帧 JPEG；成功后/失败/超时都立即删除快照，启动时清理超过 `max(2×timeout, 60s)` 的崩溃遗留。该临时快照不是缓存、不作为任何在线来源、不进目标/数据库，生命周期只覆盖本次派生；生成并发有界（默认2），因此临时磁盘/IO 上界约为并发数×单个视频大小。这样既不必按用户路径重开文件，也支持普通手机把 `moov` 索引放在文件尾部的非 faststart MP4/MOV。FFmpeg 参数固定、`spawn` 不经 shell、协议白名单仅 `file`，设置 64 KiB stderr/4 MiB 输出/15 s 超时上限；生成完成后再核对原句柄身份。Sharp 的输入流由“无输入的 pipeline”接收后 pipe。
+- 缩略图缓存位于 `<dataDir>/derived/thumbnails/`，不进入任何备份目标、图集目录或数据库。键含 `mediaId + 媒体 SHA-256 + sizeBytes + mediaKind + 缩略图版本 + 512 规格`，文件名是 SHA-256；先写同目录随机临时文件再原子 rename。默认总容量 256 MiB，超限按 mtime LRU 淘汰到 90%，进程内首个生成前测量现有目录；只影响派生缓存，清空目录可重建。生成并发默认 2、缓存读取并发默认 8，均有最多 64 个等待者及超时；同键 in-flight 合并、失败负缓存 30 秒（最多 256 项）。图片/视频解码失败只返回 `404 THUMBNAIL_UNAVAILABLE`，不会隐藏目录项、改变副本或让原件 GET 失败；缩略图端点仍先检查当前可读性，不使用旧缓存冒充仍可看。
+
 ## 5. API 概览
 
 Android App 的完整契约是 [phoneApp/docs/API_CONTRACT.md](../phoneApp/docs/API_CONTRACT.md)。本后端按该文档和 `ApiModels.kt` 的字段/可空性逐项实现；未要求 App 改动协议。
@@ -173,6 +189,9 @@ Android App 的完整契约是 [phoneApp/docs/API_CONTRACT.md](../phoneApp/docs/
 | GET | `/api/v1/logs`、`GET /logs/{id}` | keyset 分页/单条永久日志 |
 | DELETE | `/api/v1/logs/{id}`、`POST /logs/batch-delete` | 只删日志 |
 | GET/PUT | `/api/v1/settings/backfill` | 补齐控制/计划/最近结果 |
+| GET | `/api/v1/library/albums`、`GET /library/albums/{albumId}/media` | 认证的规范在线图集/媒体 keyset 分页 |
+| GET | `/api/v1/library/media/{mediaId}/thumbnail` | 从实时可读 VERIFIED 正式副本派生 WebP/JPEG 缩略图 |
+| GET/HEAD | `/api/v1/library/media/{mediaId}/content` | 原文件只读流、强 ETag、单段 Range/If-Range、416 |
 
 所有非 2xx 为 `{ "error": { "code", "message", "retryable" } }`；稳定错误码及 HTTP 状态符合契约表。管理员 API 独立在 `/api/v1/admin/*`（见 [docs/ADMIN_API.md](docs/ADMIN_API.md)），Bearer 客户端令牌不能调用；管理 Cookie 也不能调用 App 的写接口/读状态接口。日志读取/删除是唯一允许管理员 Cookie 的 `/api/v1/logs*` 路由。
 
@@ -205,7 +224,7 @@ Android App 的完整契约是 [phoneApp/docs/API_CONTRACT.md](../phoneApp/docs/
 ```powershell
 npm run typecheck    # 含 src + test 严格 TypeScript 类型检查
 npm run build        # tsc → dist
-npm test             # 29 个 Vitest 集成用例
+npm test             # 39 个 Vitest 集成用例（截至 2026-12-21 在线图库增量）
 npm run verify       # 上述类型检查 + 构建 + 测试
 ```
 
@@ -223,12 +242,15 @@ node scripts/live-api-smoke.mjs
 
 ## 8. 已知边界与实现取舍
 
-- **真实后端已完成并真机口径兼容**，但本阶段真实联网验收在 Windows + Android 37 模拟器上完成；之前那台 realme Android 16 真机没有重新连线做第四阶段实测，因此真机后台上传/厂商回收策略仍沿用第三阶段的验收边界。
-- 实现没有调用媒体解码器/缩略图库来确认内容格式；类型检查是 `image|video` 白名单 + MIME 类别 + 扩展名类别，落盘后核对完整摘要和字节数。不会执行/提供媒体字节，缓存/诊断/用户日志都不写文件内容。
+- **真实后端已完成并真机口径兼容**，但本阶段真实联网验收在 Windows + Android 37 模拟器上完成；之前那台 realme Android 16 真机没有重新连线做第四阶段实测，因此真机后台上传/厂商回收策略仍沿用第三阶段的验收边界。在线图库最终联调也只做了 Android 37 模拟器 + 隔离临时数据/目标的真实正式后端，未做实体手机或用户生产图库验收。
+- 上传/复制校验路径没有调用媒体解码器来确认内容格式；类型检查是 `image|video` 白名单 + MIME 类别 + 扩展名类别，落盘后核对完整摘要和字节数。在线缩略图是单独的派生解码路径，只读 VERIFIED 正式文件，输出仅进入私有 `derived/thumbnails`，不作为原文件、备份资格、日志或用户文件展示的证据，也不会写回原媒体或目标。
+- 在线目录为了“当前可读”每次请求都实时 stat/open VERIFIED 候选，但不重算整文件摘要；因此目标离线/断卷时可能让部分项暂时从列表消失，响应只包含当前可读项并以逐请求快照为准。权限/I/O/描述符耗尽等基础设施失败会以可重试 `TARGET_UNAVAILABLE` 返回而不是成功空库；真实权限拒绝/EMFILE 场景由错误分类及目标根故障注入覆盖，未在所有文件系统上物理注入。
+- 缩略图默认限容 256 MiB、生成并发 2/读取并发 8、队列 64、15 s 超时；但未对上万项缓存同时命中、持续恶意图片/视频解码、FFmpeg 漏洞面或吞吐做压力/安全测试。视频抽帧期间会在 `derived/thumbnail-work` 短暂保存一份经同一已校验句柄复制出的完整可寻址快照（最多约 2×单个视频大小的临时盘占用），正常/失败立即删除，进程崩溃则可能遗留到下次启动且 mtime 超过 `max(2×timeout, 60s)` 时清理；它不是缓存或在线来源，服务端临时盘仍需按最大并发视频规模留空间。`@ffmpeg-installer/ffmpeg 1.1.0` 捆绑的是较旧的 FFmpeg 构建（约 4.1 世代，LGPL-2.1）；本项目只把它作为可替换本地解码器，生产部署对不可信上传者应通过 `IMAGEBACK_FFMPEG_PATH` 换用当前受维护的 FFmpeg 并保持进程权限隔离。Sharp 0.35.6 的 HEIC/HEIF/AVIF 等格式取决于平台 libvips 构建，不能解码时只是 `THUMBNAIL_UNAVAILABLE`，原文件查看/保存仍不受影响。
 - SQLite/Node 单进程、单实例；高并发吞吐/十万项大目录/数十 GB 真实文件未做压测。磁盘满、权限损失/挂载断开路径有处理与故障注入测试（靠目标离线/外部篡改/清理 staging），未用真实写满整块磁盘做物理压力验收。
 - 重启用目录的复核是逐目录重新读取摘要；极大媒体量时首次启用可能需要时间，期间该目录不计绿色。复核/补齐/复制读取同一磁盘会共享 IO，不承诺吞吐数字。
 - 真机补充验收（realme RMX3888/Android 16）：实际通过局域网连接本后端，按数量备份 50 张图片成功，50/50 文件在手机与服务端 SHA-256 一致，详见 [docs/REAL_DEVICE_VERIFICATION.md](docs/REAL_DEVICE_VERIFICATION.md)。本轮发现并修复了 Worker 直接终结操作时 staging 延迟清理的问题，回归用例已加入。
 - 若管理员从系统外改动了正式文件，后端不会在普通状态查询时每轮重算所有文件；绿色表示“上次确认”，只有复核/重新启用目录/复制预检才会重新核对。被同名异内容篡改的文件不会被自动覆盖恢复。
+- 在线图集/原件列表只做大小/身份等轻量文件检查，不把“本次可读”说成“实时重算了摘要”；完整原文件 GET 在发送最后一块前会顺带重算并核对完整 SHA-256，不符会中止响应；单段 Range 只校验实际字节数与句柄/文件身份，由保存端最终全文件摘要校验兜底。源文件被外部等长改写的普通状态/颜色不会因浏览而自动改写。
 - 升级 v1 数据时若两个仅大小写不同的图集下存在同名原始文件，迁移会回滚并拒绝启动，不猜测应保留哪一份；需先备份并由管理员处理该冲突。Windows 磁盘本来无法同时存在仅大小写不同的两个实体文件夹，因此此边界主要针对从大小写敏感文件系统迁来的数据库。
 - 日志只存在单个 SQLite 库；删除是物理删除、无回收站。数据库备份/迁移需管理员在服务停止时自行复制 `data/`，不是云备份产品。
 - 管理页的诊断目录配置会做可写探针，但技术日志文件本身若后来被删除/权限变更，需修复目录并重启；不会回退写在目标备份目录里。

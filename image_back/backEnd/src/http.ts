@@ -8,6 +8,12 @@ import Fastify, {
 } from 'fastify';
 import type { AdminSessionInfo } from './admin-service.js';
 import { AppError, Errors, errorBody } from './errors.js';
+import {
+  contentDisposition,
+  contentEtag,
+  createContentStream,
+  decideContentRange,
+} from './library-http.js';
 import { API_VERSION, VERSION, type BackendRuntime } from './runtime.js';
 import {
   integerPathId,
@@ -209,6 +215,108 @@ export function buildApp(runtime: BackendRuntime): FastifyInstance {
     return runtime.service.updateBackfill(request.body);
   });
 
+  // -----------------------------------------------------------------
+  // Online library: authenticated read-only metadata, thumbnails and bytes.
+  // -----------------------------------------------------------------
+  app.get(
+    '/api/v1/library/albums',
+    { preHandler: requireClient, exposeHeadRoute: false },
+    async (request) => {
+      const query = request.query as Record<string, unknown>;
+      const limit = validateLimit(query.limit, 50, 100);
+      return runtime.library.listAlbums(limit, query.cursor);
+    },
+  );
+
+  app.get(
+    '/api/v1/library/albums/:albumId/media',
+    { preHandler: requireClient, exposeHeadRoute: false },
+    async (request) => {
+      const query = request.query as Record<string, unknown>;
+      const limit = validateLimit(query.limit, 60, 100);
+      const albumId = rawPathParam((request.params as Record<string, unknown>).albumId);
+      return runtime.library.getAlbumMedia(albumId, limit, query.cursor);
+    },
+  );
+
+  app.get(
+    '/api/v1/library/media/:mediaId/thumbnail',
+    { preHandler: requireClient, exposeHeadRoute: false },
+    async (request, reply) => {
+      const mediaId = rawPathParam((request.params as Record<string, unknown>).mediaId);
+      const thumbnail = await runtime.thumbnails.getThumbnail(mediaId);
+      return reply
+        .code(200)
+        .header('Content-Type', thumbnail.contentType)
+        .header('Content-Length', String(thumbnail.body.length))
+        .header('Cache-Control', 'private, max-age=3600')
+        .header('ETag', thumbnail.etag)
+        .send(thumbnail.body);
+    },
+  );
+
+  async function serveLibraryContent(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    headOnly: boolean,
+  ): Promise<FastifyReply> {
+    const mediaId = rawPathParam((request.params as Record<string, unknown>).mediaId);
+    const opened = await runtime.library.openVerifiedSource(mediaId);
+    const { media, file } = opened;
+    try {
+      const etag = contentEtag(media.sha256, media.size_bytes);
+      const decision = decideContentRange(
+        headerText(request.headers.range),
+        headerText(request.headers['if-range']),
+        etag,
+        media.size_bytes,
+      );
+      const length = decision.end - decision.start + 1;
+      reply
+        .code(decision.partial ? 206 : 200)
+        .header('Content-Type', media.mime_type)
+        .header('Content-Length', String(length))
+        .header('Accept-Ranges', 'bytes')
+        .header('ETag', etag)
+        .header('Cache-Control', 'private, no-store')
+        .header('Content-Disposition', contentDisposition(media.original_name))
+        .header('Content-Security-Policy', "default-src 'none'; sandbox");
+      if (decision.partial) {
+        reply.header(
+          'Content-Range',
+          `bytes ${decision.start}-${decision.end}/${media.size_bytes}`,
+        );
+      }
+      if (headOnly) {
+        await file.handle.close().catch(() => undefined);
+        return reply.send();
+      }
+      const stream = createContentStream(file, decision.start, decision.end, media.sha256);
+      void stream.completed.then((ok) => {
+        if (!ok) {
+          // The response was already started. The client sees an aborted
+          // transfer and retries; never splice a different replica into it.
+          runtime.diag.warn('library.content_stream_aborted', { mediaId });
+          if (!reply.raw.destroyed) reply.raw.destroy();
+        }
+      });
+      return reply.send(stream.body);
+    } catch (error) {
+      await file.handle.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  app.get(
+    '/api/v1/library/media/:mediaId/content',
+    { preHandler: requireClient, exposeHeadRoute: false },
+    async (request, reply) => serveLibraryContent(request, reply, false),
+  );
+
+  app.head('/api/v1/library/media/:mediaId/content', { preHandler: requireClient }, async (request, reply) =>
+    serveLibraryContent(request, reply, true),
+  );
+
   // Logs accept either the Client Bearer (normal App path) or the independent
   // admin cookie (admin HTML); admin writes additionally require CSRF.
   app.get('/api/v1/logs', { preHandler: requireLogsAccess }, async (request) => {
@@ -335,6 +443,7 @@ export function buildApp(runtime: BackendRuntime): FastifyInstance {
 
   app.setErrorHandler((error: unknown, request, reply) => {
     if (error instanceof AppError) {
+      for (const [name, value] of Object.entries(error.headers)) reply.header(name, value);
       return reply.code(error.statusCode).send(errorBody(error.code, error.message, error.retryable));
     }
     const e = error as { code?: string; statusCode?: number; name?: string };

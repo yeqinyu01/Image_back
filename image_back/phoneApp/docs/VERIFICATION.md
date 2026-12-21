@@ -161,7 +161,9 @@
 - App 侧已适配服务器返回的规范图集名（本地任务标题保留来源拼写），状态缓存仍按原图集别名；服务器迁移和真实库演练结果见 [后端验证记录第8节](../../backEnd/docs/VERIFICATION.md)。
 - 本次升级安装时 `adb devices` 列表为空（手机未连接），因此 v1.1 尚未写入手机；已保留原安装数据不受影响，待设备重新连接后可执行 `adb install -r dist\image-back-debug.apk` 覆盖安装。本轮没有在真机重跑完整逐张上传，真机行为验证以自动化/真实后端隔离测试为准，不能把旧 v1.0 的真机记录当作本次结果。
 
-## 10. 2026-12-21 在线图库 App 端编码（后端只读接口尚待实现）
+## 10. 2026-12-21 在线图库 App 端首轮编码（当轮使用临时契约服务）
+
+> 本节保留 1.2 (3) 的最初 App 端验收历史，当轮正式后端尚无 `/api/v1/library`。后续正式后端已实现，最终 App 1.3 (4) 已在真实正式后端上重新联调，并修复了本节未覆盖的“单页整本保存 nextCursor=null 误判”缺陷；最终结果和修复见第 11 节。本节任何“成功”都不能替代第 11 节或实体手机/全部 AC 的结论。
 
 ### 10.1 范围、构建与测试
 
@@ -208,3 +210,55 @@
 - 未对正式服务做真实视频/缩略图解码测量；临时服务的视频缩略图是预先合成的占位图，仅验证 App 展示。App 端真实视频播放通过临时契约服务的原始 MP4 Range 流成功。
 - 本轮实际跑通了单项保存和整本三项保存及幂等；**未在界面故障注入**下逐项验证取消清理、进程强杀后暂停/恢复、SHA 错配、磁盘不足、同名异内容冲突与旧服务器任务取消。这些路径已编码且 `RestoreResponsePolicy`/进度/容量/响应单元测试覆盖纯逻辑；需要正式后端和模拟器/真机故障注入进一步验收，不能声称全部通过。
 - 未连接实体手机；本轮只在测试 AVD 上验证，APK 尚未安装到用户真机。之前的 realme v1.0/v1.1 真机记录不适用于在线图库。
+
+## 11. 2026-12-21 在线图库：正式后端联调、真实缩略图与整本保存修复（最终 1.3 (4)）
+
+### 11.1 最终构建与自动化结果
+
+- 在 Android 37 AVD `phoneApp_API_37` 上安装最终 debug APK；`dumpsys package com.example.image_back` 为 **versionCode=4 / versionName=1.3**。最终 APK 从 `app/build/outputs/apk/debug/app-debug.apk` 复制到 [dist/image-back-debug.apk](../dist/image-back-debug.apk)：**25,296,898 字节，SHA-256 `A05AA9D18E08D5C807EB27E1B9AC223164254C16CD67D1D5CAD8C9A1BDE4C95A`**。
+- 执行 `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain`：**BUILD SUCCESSFUL**。最终 **12 个测试套件、52 个 JVM 测试通过，0 failures / 0 errors / 0 skipped**。新增 `OnlineCursorTest` 4 项；其余 48 项保留。
+- lint：**0 errors / 12 warnings**（11 项 `NewerVersionAvailable` 和 1 项 `ObsoleteLintCustomCheck`，均为依赖/lint 工具提示，不是业务代码错误）。
+- 同日后端最终执行 `npm run verify`（类型检查、构建、Vitest）：**12 个测试文件、39 个测试通过**，其中 `backEnd/test/library.test.ts` 10 项；详见[后端验证第 9 节](../../backEnd/docs/VERIFICATION.md)。
+
+### 11.2 真实正式后端与隔离验收环境
+
+- 启动的是仓库 `backEnd/dist/server.js` 编译后的**正式实现**，不是临时契约服务、不是 mock。使用临时数据目录 `%TEMP%/imageback-library-e2e/data`（不使用仓库 `backEnd/data`、不接触用户生产库），端口 **8798**，监听 `0.0.0.0`，启用现有管理员/客户端令牌认证与请求 trace。
+- 两个真实临时备份目标 `drive-a`、`drive-b` 都通过管理员 API 添加并启用；所有测试媒体经正式 `/api/v1/operations`、分片 PUT、complete 真正上传并复制，最终 `media=3、replicas=6、VERIFIED=6、operations=1、backup_logs=1、upload_sessions=3`，`staging` 为空。媒体是脚本生成的合成验收图，不来自用户图库：
+  - `e2e-harbor.jpg`：31,887 字节 JPEG（渐变+几何图案，1100×733）；
+  - `e2e-sunrise.jpg`：48,583 字节 JPEG（1400×933）；
+  - `e2e-motion.mp4`：5,800,284 字节 H.264 MP4（8 秒测试图样，1280×720，用于真实播放/seek/保存）。
+- App 在测试 AVD 执行 `pm clear` 后从零填 `10.0.2.2:8798` 和新轮换的客户端令牌，`GET /health` 与 `GET /api/v1/settings/backfill` 验证成功并保存。令牌只存在临时验收状态/App Keystore，最终未写入仓库、报告或验证图；验收临时数据随后清理。
+- 直接 TCP/HTTP 对最终进程复核：`HEAD /health` 200 且无体；无令牌 `GET albums` 401 `UNAUTHENTICATED`；带令牌目录 200 返回 1 个规范图集；原件 `HEAD` 200、`Content-Length` 正确、`ETag` 为强 `<sha256>-<size>`、`Accept-Ranges: bytes`、`Cache-Control: private, no-store`、无响应体；`Range: bytes=100-199` 206、`Content-Range: bytes 100-199/5800284`、长度 100；`bytes=<size>-` 416 `RANGE_NOT_SATISFIABLE` 并带 `bytes */5800284`；JPEG 缩略图 200 `image/webp`。
+
+### 11.3 App 对真实后端的实际交互
+
+| 场景 | 实际观察 |
+|---|---|
+| 在线图集与真实封面 | App 在线页从真实后端读取 `GET /api/v1/library/albums?limit=50` 200，显示“Library E2E、3 项、图片 2·视频 1、5.6 MB”。封面由后端从未修改的 VERIFIED JPEG 解码，不是临时图片或本地相册。 |
+| 真实缩略图与媒体网格 | 进入图集后 `GET .../albums/{id}/media?limit=60` 200，返回 3 个不同 `mediaId`，App 三列混排显示两张渐变 JPEG 和视频帧。删除临时后端 `data/derived/thumbnails` 与 App cache 的 `online_thumbnails` 后重启，最终后端重新生成 **2 个 `.webp` + 1 个 `.jpg`** 缓存；trace 三次 `GET .../thumbnail` 均 200。缓存只在临时 `data/derived/thumbnails`，目标目录和数据库未产生缩略图记录。 |
+| 图片原图预览 | 点开 `e2e-harbor.jpg`，App `GET .../content` 200 带 Bearer，显示真实原图（不是缩略图）及“Library E2E·图片·31.1 KB/只读”。底部说明只有确认保存才写系统图集。查看后本地系统图集未自动新增该文件；保存前无 restore 任务。 |
+| 视频播放与 Range seek | 点开 `e2e-motion.mp4`，ExoPlayer 实际播放出测试图样（约 3.56 秒处可见帧，0:08 总时长）。初始渐进请求 200，播放到结尾/拖动进度条时正式后端记录对同一 content 路由的 **206**。最终直接 TCP 又验证了 206/Content-Range/长度/强 ETag；说明播放器按需取范围，而不是服务端把视频转码或整段自动保存。 |
+| 单项原样保存 | `e2e-harbor.jpg` 确认框显示原名、image/jpeg、31.1 KB、目标“Library E2E”与完整校验/不覆盖说明。确认后独立前台服务完成；Room task `COMPLETED`，该项 `SAVED`、`receivedBytes=31887`、`localMediaStoreId=40`、ETag 为实际强 ETag。MediaStore：`_id=40`、`relative_path=Pictures/Library E2E/`、`_size=31887`、`is_pending=0`；拉出文件 SHA-256 `dbc08b94…f5de95` 与真实后端媒体记录一致。 |
+| 整本保存与修复后结果 | 修复后点“保存整个图集到手机”，先读完整分页清单，确认框显示“3 项（图片 2、视频 1）· 5.6 MB”。确认后最终结果 **已保存 2、已存在 1**，没有 ZIP；后端收到对应 3 次 content GET（均 200）。Room 任务 `COMPLETED`：视频 `SAVED` / MediaStore ID 43、harbor `ALREADY_EXISTS` / ID 40（同内容不重复）、sunrise `SAVED` / ID 44，全部无 errorCode。系统文件在 `Movies/Library E2E/e2e-motion.mp4` 与 `Pictures/Library E2E/e2e-sunrise.jpg`，大小 5,800,284 / 48,583 B；拉回文件 SHA-256 分别为 `bb62e51d…31a5f7d`、`4a8d639e…813506e`，与两个真实 VERIFIED 副本记录的摘要一致。 |
+| 恢复后本地图集与颜色 | 本地“图集”自动出现 `Library E2E`（2 图片、1 视频、5.6 MB），进入后 App 自动调用现有 `POST /api/v1/media/status` 200；3 项均显示绿色 **已备份 2/2**（两个启用目标都已验证），未把保存动作本身当作绿色原因。此前后端副本/操作/日志状态计数与 11.2 完全一致，浏览/保存/本地确认没有新增 operation、upload 或 backup log。 |
+
+最终截图均来自上述真实正式后端 + Android 37 模拟器：
+
+- [真实后端在线图集媒体网格（后端重生成真实缩略图后）](screenshots/24-real-backend-online-grid.png)
+- [真实后端整本 3 项保存结果：已保存 2 / 已存在 1](screenshots/25-real-backend-batch-saved.png)
+- [保存后本地图集经真实状态接口确认显示绿色 2/2](screenshots/26-real-backend-restored-green.png)
+- [真实后端 JPEG 原图只读预览](screenshots/27-real-backend-image-preview.png)
+
+### 11.4 正式联调发现并修复的 App 缺陷
+
+- **现象与根因：** 第一次对只有一个媒体页的正式后端图集点“保存整个图集”时，只请求了一页 200 响应却提示“准备保存清单失败：服务响应格式不兼容”。临时诊断日志（不是提交代码）捕获实际异常：`在线图集分页游标没有前进`。`requestSaveAlbum` 的循环用 `next == cursor` 判断未前进，首页 `cursor=null`，而服务端按契约在已经是最后一页时返回 `nextCursor=null`，于是把正常结束误判为循环；此前临时契约服务首页返回了非空游标，掩盖了该缺陷。
+- **修复：** 抽出 `isRepeatedPaginationCursor(previous, next)`，仅当 `next != null && next == previous` 才判重复；终止页 `null` 无论首页还是末页都正常退出。新增 `OnlineCursorTest` 4 项（首页即末页、非空前进、重复非空拒绝、末页 null 结束），其余测试保留。App 版本升为 **1.3 (4)**。
+- **复验：** 重新构建/安装后，正式后端整本确认页面正确显示 3 项 2 图 1 视频 5.6 MB，并成功保存 2 项+已存在 1 项；最终 APK 哈希与 11.1 一致。该修复已进入最终 APK，非仅临时测试构建。
+
+### 11.5 明确边界
+
+- 第 11.2～11.4 的完整 App+真实后端联调完成后，二次只读审查又修复了后端的 3 个边缘：非 faststart/moov-at-end 视频抽帧改用已验证句柄的私有临时可寻址快照、三个目录/缩略图 GET 禁止自动 HEAD、目标根 ENOENT 返回可重试 503；最终后端 39 项测试覆盖这些行为（含 6.8MB 非 faststart H.264）。未再重复完整 App 模拟器流程，最终 App APK 与 UI 逻辑未因这三项再变；不把这些自动化补验说成再次人工 App 全流程。
+- 真实后端端到端只在 Windows + Android 37 测试 AVD 完成；**未连接实体手机、未验证 Android 6–9 保存路径、不同 OEM MediaStore/厂商后台回收**。不能写成全机型验收或全部 AC-22～AC-32 完成。
+- 使用两个启用目标、3 项小型真实媒体（2 JPEG、1 H.264 MP4），不是万项相册/数十 GB 压测；未做慢网、锁屏长视频、取消/强杀恢复、磁盘不足、同名异内容冲突等界面级故障注入。核心容量/进度/取消/冲突恢复策略由 JVM 测试及后端测试覆盖，仍须真机/故障注入补验。
+- 缩略图边界：JPEG 与 H.264 已实际生成 WebP/JPEG；其他格式、HEIC/AVIF、异常/恶意媒体资源极限、FFmpeg 旧构建安全边界未做全面验收。缺失/损坏缩略图不影响目录与原件查看/保存的路径由后端测试覆盖。
+- 验收用临时数据、目标、生成图片/视频、App Room 数据库拉取副本和日志不写入仓库；仓库只保留源码、测试、文档、本地重建 APK 和上述真实截图。没有验证用户生产后端/生产图库的在线浏览，不把隔离真实后端联调当作生产部署。
