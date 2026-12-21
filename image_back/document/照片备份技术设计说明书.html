@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="照片备份系统第二阶段技术设计说明书：Android Kotlin/Compose 客户端与 Node.js TypeScript Fastify SQLite 后端，包含总体架构、断点续传、数据模型、文件落盘、旧文件补齐、日志删除、接口、安全、测试与实施计划。">
-<title>照片备份技术设计说明书 · v0.1 评审稿</title>
+<meta name="description" content="照片备份技术设计说明书 v0.2：保留原备份设计，并新增在线只读图库、认证缩略图与原文件流、Range 播放、缓存隔离及原样保存回 Android 系统图集的技术设计。">
+<title>照片备份技术设计说明书 · v0.2 在线图库增量设计</title>
 <!--
-  照片备份技术设计说明书 · v0.1 评审稿
+  照片备份技术设计说明书 · v0.2 在线图库增量设计
   单文件、离线可读。可直接修改 HTML 源码；也可在浏览器中点击“编辑报告”后修改，再下载 HTML 副本保存。
 -->
 <style>
@@ -818,15 +818,15 @@ pre code { padding: 0; background: transparent; color: inherit; font-size: inher
 </noscript>
 
 <main class="page">
-<article class="paper" id="report" aria-label="照片备份需求分析报告" tabindex="-1">
+<article class="paper" id="report" aria-label="照片备份技术设计说明书" tabindex="-1">
 
       <header class="cover" id="top">
     <div class="cover__copy">
       <p class="eyebrow">TECHNICAL DESIGN · PHASE 02</p>
-      <div class="cover__badge">技术设计评审稿 <span>v0.1</span></div>
+      <div class="cover__badge">在线图库增量设计 <span>v0.2</span></div>
       <h1>照片备份<span>技术设计说明书</span></h1>
       <p class="cover__lead">Android（Kotlin / Compose）× 后端（Node.js / TypeScript / Fastify / SQLite）</p>
-      <p class="cover__statement">一次上传，多目录独立校验；状态、文件与日志都可恢复。<br>以 v1.0 需求基线为边界，不改变已确认的产品口径。</p>
+      <p class="cover__statement">一次上传，多目录独立校验；本地删除后，从已校验副本只读回看。<br>浏览不缓存原图，只有用户明确保存，才验证后原样写回系统图集。</p>
     </div>
 
     <figure class="cover__visual">
@@ -855,10 +855,10 @@ pre code { padding: 0; background: transparent; color: inherit; font-size: inher
 
     <dl class="cover__meta">
       <div><dt>文档编号</dt><dd>IB-TD-001</dd></div>
-      <div><dt>版本</dt><dd>v0.1 <small>评审稿</small></dd></div>
-      <div><dt>编制日期</dt><dd>2026-12-19</dd></div>
-      <div><dt>需求基线</dt><dd>IB-REQ-001 <small>v1.0 已定稿</small></dd></div>
-      <div><dt>状态</dt><dd>待技术评审 <small>本阶段不编码</small></dd></div>
+      <div><dt>版本</dt><dd>v0.2 <small>增量设计</small></dd></div>
+      <div><dt>修订日期</dt><dd>2026-12-21</dd></div>
+      <div><dt>需求基线</dt><dd>IB-REQ-001 <small>v1.1 已定稿</small></dd></div>
+      <div><dt>状态</dt><dd>增量待评审 <small>在线图库尚未编码</small></dd></div>
     </dl>
   </header>
 
@@ -880,8 +880,9 @@ pre code { padding: 0; background: transparent; color: inherit; font-size: inher
         <li><a href="#deployment"><span>11</span>部署与单 HTML 配置</a></li>
         <li><a href="#testing"><span>12</span>测试与需求追溯</a></li>
         <li><a href="#plan"><span>13</span>工程风险与实施计划</a></li>
+        <li><a href="#online-design"><span>14</span>在线图库增量设计</a></li>
       </ol>
-      <p class="toc__note">阅读提示：第 02～05 节是架构、数据与存储；第 06～08 节是 App 与后端实现；第 12 节核对 v1.0 验收。</p>
+      <p class="toc__note">阅读提示：第 01～13 节保留备份基线设计；v0.2 的在线图库增量集中在第 14 节，对应 IB-REQ-001 v1.1。</p>
     </nav>
 
     <div class="content">
@@ -901,11 +902,11 @@ pre code { padding: 0; background: transparent; color: inherit; font-size: inher
           <div><p class="eyebrow">SCOPE &amp; DECISIONS</p><h2 id="overview-title">设计范围与架构决策</h2></div>
         </header>
 
-        <p class="lead">第二阶段把已经定稿的产品需求转换成可以编码、可以验证、可以部署的工程方案。核心不是引入更多组件，而是用最少的活动部件，把“原文件无损、一份上传、多目录可恢复、日志永久且可删除”做可靠。</p>
+        <p class="lead">第 01～13 节保留把备份需求转换成可编码、可验证、可部署工程方案的设计基线；相关备份能力已落地。v0.2 新增第 14 章，把 IB-REQ-001 v1.1 的“在线图库”转换为只读数据通路与原样保存链路：不复制第二套服务，也不改变已运行的上传、复制与日志状态机。</p>
 
         <div class="callout">
-          <span class="callout__title">设计基线与边界</span>
-          <p>依据 <strong>IB-REQ-001 v1.0</strong>：图片和视频原字节、唯一图集文件夹、原名、蓝绿两色、成功数量只计绿色、日志永久保留并支持单条／批量删除、每轮补齐生成日志、手动发起后可后台持续、单局域网单客户端、单 HTML 后端配置。本阶段只交付技术设计，不编写功能代码、不生成 APK、不实现数据库迁移或接口。</p>
+          <span class="callout__title">v0.2 增量基线与边界</span>
+          <p>第 01～13 节以原设计评审稿保留：图片和视频原字节、按图集原名归档、两色状态、永久日志、补齐、单局域网单客户端与单 HTML 配置。现行已实现的图集名称大小写身份合并、已有目录大小写复用和上传一张立即校验一张，属于本次增量之前的落地变更，应一并作为在线图库现状背景。v0.2 只交付技术设计：在线图库尚未编码、未迁移真实库、未生成 APK；任何新的产品口径以 <strong>IB-REQ-001 v1.1</strong> 与第 14 章为准。</p>
         </div>
 
         <h3>1.1 设计目标</h3>
@@ -1610,8 +1611,282 @@ Idempotency-Key: 018f...a7
         </div>
 
         <div class="callout callout--quiet">
-          <span class="callout__title">第二阶段完成定义</span>
-          <p>技术设计评审通过并确认关键工程风险已有验证方案；数据模型、状态迁移、接口契约、文件落盘、单 HTML 配置与测试追溯相互一致；尚未开始功能编码。此后进入实现阶段，以 IB-REQ-001 v1.0 和本说明书为共同基线。</p>
+          <span class="callout__title">v0.1 备份基线完成定义（历史）</span>
+          <p>这是 v0.1 对备份基线设计评审与后续实现的门槛：数据模型、状态迁移、接口契约、文件落盘、单 HTML 配置与测试追溯相互一致。备份基线后续已落地并有独立验证记录；它不是在线图库的实现状态。v0.2 增量的完成条件见 14.13，仍以 IB-REQ-001 v1.1 为准。</p>
+        </div>
+      </section>
+
+      <!-- ============================================================ 14 -->
+      <section id="online-design" aria-labelledby="online-design-title">
+        <header class="section-heading">
+          <span class="section-index" aria-hidden="true">14</span>
+          <div><p class="eyebrow">ONLINE LIBRARY · V1.1 INCREMENT</p><h2 id="online-design-title">在线图库增量设计</h2></div>
+        </header>
+
+        <p class="lead">在线图库让用户删除本地图库后仍能回看服务端已备份的图片与视频；它是建在既有校验结果上的一条受限只读通路，不是第二套图库，也不是把备份目录直接暴露成文件服务器。只有当用户明确选择保存时，App 才把原文件完整校验后写入系统图集。</p>
+
+        <div class="callout">
+          <span class="callout__title">本章状态与基线</span>
+          <p>依据 <strong>IB-REQ-001 v1.1</strong> 与已关闭的 OD-01～OD-06 编写。设计仅覆盖在线图库增量，尚未编码、未修改运行库、未交付新 APK。服务端不改备份状态机、Worker 复制/校验和用户日志；App 不改原上传任务的含义，只新增一级只读浏览区与本地还原任务。</p>
+        </div>
+
+        <h3>14.1 已确认口径到设计决定的对应</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 20 · IB-REQ-001 v1.1 在线图库决策的设计落点</caption>
+            <thead><tr><th scope="col">决策</th><th scope="col">设计落点</th><th scope="col">不做什么</th></tr></thead>
+            <tbody>
+              <tr><td class="col-id">OD-01</td><td>AppTab 增加 <code>ONLINE</code> 并紧跟本地图集；服务端新增 <code>/api/v1/library</code> 只读路由与 <code>LibraryReadService</code>。页面只从服务端 DTO 构建，不查询 MediaStore 来补内容。</td><td>不把本地相册列表复制成在线列表，不要求本地媒体读取权限才能进入。</td></tr>
+              <tr><td class="col-id">OD-02</td><td>在线只有 GET/HEAD；图片按需解码、视频按 Range 播放。保存动作全部在 App：<code>RestoreCoordinator</code> 读取原始流，验证后发布到系统图集。</td><td>不提供服务端编辑、重命名、删除、移动、替换或分享链接；保存不回调服务器改状态。</td></tr>
+              <tr><td class="col-id">OD-03</td><td>在线读模型只取有当前可读 VERIFIED 正式副本的媒体；先实时检查再响应。部分目标已校验仍可见，但只表示“在线可查看”。</td><td>不读取 staging、失败副本、目录外文件；不把在线资格写入绿蓝聚合。</td></tr>
+              <tr><td class="col-id">OD-04</td><td>沿用现有 ApiProfile 和局域网；目录与缩略图缓存有界、按服务器分区。没有离线数据库页面，原文件只在用户明确保存时持久化。</td><td>不新增公网入口、离线同步、自动下载或整段视频缓存。</td></tr>
+              <tr><td class="col-id">OD-05</td><td>图片缩略图与缩放预览、视频原件 Range 流与 ExoPlayer；缩略图解码不可用时占位，播放编解码不支持时只影响播放，原文件仍可保存。</td><td>不在线转码、改写容器或生成替代“原文件”。</td></tr>
+              <tr><td class="col-id">OD-06</td><td>单项或整本快照逐项保存；剩余空间预检、后台恢复、完整 SHA-256／大小验证后才能发布；同图集同名同内容幂等，异内容冲突不改名、不覆盖。</td><td>不 ZIP 打包、不压缩改名、不自动建上传任务，不将“保存成功”当作服务器全部副本已校验。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>14.2 架构决策</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 21 · 在线图库架构决策（AD-10～AD-18）</caption>
+            <thead><tr><th scope="col">编号</th><th scope="col">决定</th><th scope="col">原因与约束</th></tr></thead>
+            <tbody>
+              <tr><td class="col-id">AD-10</td><td><strong>新增独立、认证、只读的 Library API 与服务层。</strong></td><td>与上传/操作/日志写路由分离，避免复用写入口导致误改状态；与现有客户端共用 Bearer 令牌和错误体，不新建账号或设备标识。</td></tr>
+              <tr><td class="col-id">AD-11</td><td><strong>在线目录是已有表加实时可读性检查的派生视图，不建第二份媒体清单。</strong></td><td>媒体与校验事实仍只以 <code>media</code>、<code>replicas</code>、<code>albums</code>、<code>backup_targets</code> 为准；不扫描备份根目录把人工文件登记入库。</td></tr>
+              <tr><td class="col-id">AD-12</td><td><strong>原文件直接由后端到手机流式传递，支持 Range 与强 ETag。</strong></td><td>视频不必整段下载后才能播放；图片缩放和保存可获得原字节；不转码、不建影子目标、不更改任何备份文件。</td></tr>
+              <tr><td class="col-id">AD-13</td><td><strong>缩略图是由已校验原件派生的私有缓存。</strong></td><td>服务端按需用小图铺网格，避免手机下载所有原图；缓存可删除重建，绝不进入目标或作为成功依据。</td></tr>
+              <tr><td class="col-id">AD-14</td><td><strong>保存到手机是 App 的独立还原任务，不是上传或服务器操作。</strong></td><td>采用单独 Room 任务、协调器与前台服务；持久化进度与期望摘要，但不保存令牌或文件字节于 Room。失败重试不影响原上传任务。</td></tr>
+              <tr><td class="col-id">AD-15</td><td><strong>App 先把字节放入不可见暂存，完整验证后再让系统图集可见。</strong></td><td>防止半成品被相册扫描或第三方看到；用 MediaStore 待发布机制或旧版本私有暂存实现，不靠文件扩展名判断成功。</td></tr>
+              <tr><td class="col-id">AD-16</td><td><strong>区分“缩略图磁盘缓存”和“完整原文件”，二者使用不同请求策略。</strong></td><td>缩略图可有限磁盘缓存；原图预览只在内存，视频只保留播放缓冲，关闭即释放。缓存按服务器基址与身份隔离，换服务器不复用。</td></tr>
+              <tr><td class="col-id">AD-17</td><td><strong>不新增服务端媒体数据库或额外守护进程。</strong></td><td>LibraryReadService 运行在当前 Node 进程内；缩略图解码使用受控线程或子进程与有界并发。缩略图能力不可用时降级为占位，不阻断原文件读取和备份。</td></tr>
+              <tr><td class="col-id">AD-18</td><td><strong>本增量不引入转码副本、公开静态目录、离线原图库或公网访问。</strong></td><td>原文件无损失仍是基线；视频播放依赖设备解码器。局域网 HTTP 假设不变，公网需另立 HTTPS 与暴露面评估。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="code-block" tabindex="0">
+<pre><code>在线浏览（只读）
+App「在线图库」 → LibraryReadService → albums / media / replicas / backup_targets
+                                      ├─ 缩略图：从合格正式副本派生 → 私有可清理缓存（可选）
+                                      └─ 原文件：选定合格正式副本 → HTTP 200 / 206 字节流
+App 解码缩略图 / 缩放图片 / ExoPlayer 播放，不写系统相册、不生成备份任务
+
+用户明确保存（App 本地写）
+App 保存任务 → GET 原文件（可 Range 续传）→ 暂存且对系统不可见
+            → 大小 + SHA-256 匹配 → 发布到匹配的系统图集 → 刷新本地图集并查询原备份状态</code></pre>
+        </div>
+
+        <h3>14.3 可查看集合：精确资格与实时检查</h3>
+        <p>“已上传”“数据库为 VERIFIED”“实际可读”是三个不同断言。在线图库的列表只接受以下谓词为真的媒体；它不是把当前启用目标数 <code>n</code> 或绿色条件 <code>k=n</code> 当作门槛。</p>
+        <div class="code-block" tabindex="0">
+<pre><code>onlineViewable(m) := 存在 r ∈ replicas、t ∈ backup_targets：
+    r.media_id = m.id
+    r.state = 'VERIFIED'
+    t.id = r.target_id 且 t.removed_at IS NULL
+    r.verified_size = m.size_bytes
+    r.verified_sha256 = m.sha256
+    p = actualFormalPath(t, canonicalAlbum(m), m.original_name)
+    stat(p) 是普通、可读文件，p 位于该目标正式图集目录内
+    且 stat(p).size = m.size_bytes
+
+任一候选不满足条件只会从候选中排除；不存在合格 r 时 m 不可见。
+disabled 但未移除的目标不被仅因停用而排除：文件在则仍可读；removed_at 非空的目标排除。</code></pre>
+        </div>
+        <ul>
+          <li><strong>不是全库重新哈希：</strong>列出与打开前检查数据库 VERIFIED、目标未移除、正式路径的实际存在／类型／大小／可读性；哈希已在转正时验证。保存到手机时 App 对完整字节重新对账 SHA-256 与大小。不能将“这次只是 stat”说成“实时重新校验了摘要”。</li>
+          <li><strong>目标与实际目录：</strong>使用现有目标适配和实际大小写解析，不按客户端传来的名称拼路径。停用目标只退出新复制和新聚合分母，其既有副本如仍可读可作为只读源；从配置移除的目标不再作为源。</li>
+          <li><strong>部分成功仍可看：</strong>三个目录中只有一个合格 VERIFIED 的媒体可以浏览；它在本地图集仍是蓝色 <code>1/3</code> 或按实际 <code>k/n</code> 表示。在线列表不展示或改写该颜色。</li>
+          <li><strong>不跨入暂存：</strong>staging 只服务上传与复制，LibraryReadService 没有其读取路径；不能用未校验文件填补缺失副本。</li>
+          <li><strong>实时性边界：</strong>列表可以在一个只读请求内合并检查候选；若用短时进程内可用性缓存减少重复 <code>stat</code>，它只能作为提示优化且须能在下一次刷新重新核实，不能覆盖原文件真正不可读的事实。取回内容前重新检查，响应一旦开始就固定该文件句柄。</li>
+          <li><strong>计数一致：</strong>图集封面、总数、图片／视频数与媒体页使用同一资格谓词。并发上传或外部删文件期间，相邻请求可能出现不同快照：界面按最后一次响应更新并允许刷新，不用本地补出的数量掩盖差异。</li>
+        </ul>
+
+        <h3>14.4 数据、存储与缓存归属</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 22 · 在线图库复用的权威数据、派生缓存与 App 本地状态</caption>
+            <thead><tr><th scope="col">位置 / 对象</th><th scope="col">用途</th><th scope="col">关键约束</th></tr></thead>
+            <tbody>
+              <tr><td><code>albums</code>、<code>media</code></td><td>规范图集身份、显示名、媒体原名、类型、MIME、大小、摘要与时间。</td><td>权威目录仍来自登记数据；不在线为读取创建 media 行。列表原始名和摘要来自已校验记录，不从文件名猜类型。</td></tr>
+              <tr><td><code>replicas</code>、<code>backup_targets</code></td><td>筛选 VERIFIED 候选并由服务端解析实际正式位置。</td><td>只在服务端内部使用；DTO 不返回绝对路径、根目录或目标内部命名。读取绝不更新这些表。</td></tr>
+              <tr><td><code>backEnd/data/derived/thumbnails/</code>（建议）</td><td>缩略图派生文件及必要索引，可限容淘汰。</td><td>不在备份目标中；文件名由内容 ID、摘要、规格和生成器版本派生，不用用户文件名拼路径。删光可重建。</td></tr>
+              <tr><td>App 缩略图磁盘缓存</td><td>图集封面、网格缩略图的短期显示缓存。</td><td>有容量上限与 LRU 类淘汰，按服务器基址／身份分命名空间；不是图库离线索引，清连接后清掉。</td></tr>
+              <tr><td>App 内存与播放缓冲</td><td>已显示图片、当前预览与视频正在缓冲的范围。</td><td>不作为离线来源；无“看过的原图”应用磁盘缓存；退出页面或清服务后释放，不放入系统相册。</td></tr>
+              <tr><td>Room：<code>restore_tasks</code> / <code>restore_items</code>（建议名）</td><td>保存任务的固定媒体清单、期望名／类型／大小／SHA-256、响应 ETag、已校验偏移、暂存条目 ID、目标系统图集、结果与可读错误。</td><td>只在实施时向前迁移新表，不改原上传表；不存令牌、文件字节或服务端宿主机路径。保存进度是本地任务状态，不进入服务器用户日志。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>服务端 v0.2 <strong>不需要新增业务表或修改 schema</strong>：<code>albums</code> 与 VERIFIED 副本已足够派生读模型。缩略图是可丢的派生缓存，不写数据库。App 若要恢复中断的保存，需要新增本地 Room 表；这属于未来实现迁移，不是本轮已经执行的数据库变更。</p>
+
+        <h3>14.5 只读 HTTP 契约</h3>
+        <p>建议基址为 <code>/api/v1/library</code>。全部路由只接受 GET（原文件另可 HEAD），要求现有 <code>Authorization: Bearer &lt;clientToken&gt;</code>；管理员 Cookie 不是替代凭据。响应使用现有 JSON 错误包络。ID 为服务端给出的不透明、URL 安全值；服务端解码后仍只操作自己的数据库，不把 ID 当路径。</p>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 23 · 在线图库建议接口；具体字段命名在实现前锁定到 API_CONTRACT，不改变以下语义</caption>
+            <thead><tr><th scope="col">方法与路径</th><th scope="col">返回 / 请求要点</th><th scope="col">约束</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET /api/v1/library/albums?limit&amp;cursor</code></td><td>返回 <code>items[]</code> 与 <code>nextCursor</code>：每个图集含不透明 <code>albumId</code>、规范 <code>name</code>、<code>availableCount</code>、图片／视频数、<code>totalBytes</code>、<code>coverMediaId</code>（可空）。</td><td>只包含 <code>availableCount ≥ 1</code> 的图集；计数只数 onlineViewable 媒体、不数目标副本。按稳定顺序游标分页，页大小有上限。</td></tr>
+              <tr><td><code>GET /api/v1/library/albums/{albumId}/media?limit&amp;cursor</code></td><td>返回图集摘要与 <code>items[]</code>：<code>mediaId</code>、<code>originalName</code>、<code>mediaKind</code>、<code>mimeType</code>、<code>sizeBytes</code>、<code>sha256</code>、可选日期／时长等显示元数据。</td><td>只列当前可查看项；同一媒体仅一项。摘要供保存校验，不进入用户日志。未知的可选元数据可省略，不让其缺失使条目不可用。</td></tr>
+              <tr><td><code>GET /api/v1/library/media/{mediaId}/thumbnail</code></td><td>返回固定网格规格的小型栅格图，响应类型显式（优先 WebP，必要时 JPEG）。</td><td>从合格副本派生；失败返回非致命的 <code>THUMBNAIL_UNAVAILABLE</code>，不改变原文件资格。服务端缓存私有。不得用外部 URL 或客户端不带认证的图片地址。</td></tr>
+              <tr><td><code>GET</code> / <code>HEAD /api/v1/library/media/{mediaId}/content</code></td><td>原始字节；支持 <code>Range</code>，返回准确 <code>Content-Length</code>、<code>Content-Type</code>、<code>Accept-Ranges: bytes</code>、<code>Content-Range</code>（206）与强 <code>ETag</code>。</td><td>200 全量或 206 指定范围；非法／不可满足范围 416。只为 onlineViewable 媒体发送字节；不做压缩、转码或内容改写。完整响应用 <code>Cache-Control: private, no-store</code> 等禁止原文件持久缓存。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="code-block" tabindex="0">
+<pre><code>GET /api/v1/library/albums?limit=50
+Authorization: Bearer &lt;token&gt;
+→ 200
+{
+  "items": [
+    { "albumId": "opaque-url-safe-id", "name": "Camera",
+      "availableCount": 128, "imageCount": 120, "videoCount": 8,
+      "totalBytes": 785432100, "coverMediaId": "opaque-media-id" }
+  ],
+  "nextCursor": null
+}
+
+GET /api/v1/library/media/{mediaId}/content
+Authorization: Bearer &lt;token&gt;
+Range: bytes=0-1048575
+→ 206 Partial Content
+Content-Range: bytes 0-1048575/184320000
+Accept-Ranges: bytes
+ETag: "&lt;sha256&gt;-&lt;size&gt;"
+Content-Type: video/mp4</code></pre>
+        </div>
+        <p><strong>错误语义：</strong>沿用 401 <code>UNAUTHENTICATED</code>；游标、分页或范围非法为 4xx 可读错误（范围本身按 HTTP 为 416），不静默截成别的范围。图集无合格项、媒体不存在或已经没有任何可读 VERIFIED 副本统一返回不可用 404，不泄漏其曾有路径；读取过程中磁盘错误／权限错误按可否重试区分，不返回 200 空体。缩略图不可用单独返回，不把整本图集或原文件判成 404。所有读路由在服务端完成鉴权，不依靠 App 隐藏按钮保护数据。</p>
+
+        <h3>14.6 范围读取、附件一致性与回源</h3>
+        <ol>
+          <li><strong>先选拔再开流：</strong>按 14.3 找出所有合格副本，固定一个候选并打开正式文件；开流前再次确认当前文件是可读普通文件、大小正确。首选失败时可在响应头发送前尝试另一个 VERIFIED 候选，不换到暂存或未校验项。</li>
+          <li><strong>单段范围：</strong>支持 <code>bytes=start-end</code>、<code>bytes=start-</code> 和合理后缀范围；解释有符号 64 位整数，不把负偏移传入文件读取。范围越界或无字节返回 416 与 <code>Content-Range: bytes */size</code>；不支持多段时明确按 416 或忽略请求返回全量，不能把多段乱拼成一段。播放器常见的首段和续传请求须覆盖测试。</li>
+          <li><strong>强一致性信息：</strong>ETag 由该媒体的已校验 SHA-256 与大小组成，不用文件修改时间猜内容。支持 <code>If-Range</code>：仍匹配才返回 206，不匹配回到完整 200；若实现条件 GET，<code>If-None-Match</code> 对原件只用于协商同一内容，不允许未认证请求借此获元信息。取消压缩，避免 Range 与压缩转换冲突。</li>
+          <li><strong>背压与中止：</strong>用 Node 流和 backpressure 按请求读取，不把大视频读入进程内存；客户端断开或超时立即销毁句柄、停止读盘。校验本次应读长度与已发送字节，不足声明范围时中止连接而不是补零或切到别的内容。</li>
+          <li><strong>响应开始后的文件变化：</strong>响应头已发送后不能再透明换成另一文件重试；中止该响应。App 的播放器可按新请求重试；下载保存以已校验字节偏移和 ETag 决定续传或重来，最终 SHA-256 验证兜底。若所有候选都不合格，下一次请求返回不可用。</li>
+          <li><strong>不改原件：</strong>只打开读权限，不写回、不改名、不更改内容或时间戳，不锁死文件夹导致复制失败；打开路径做现有目标根目录与真实路径边界校验。</li>
+        </ol>
+
+        <h3>14.7 缩略图生成与有限缓存</h3>
+        <ul>
+          <li><strong>来源和规格：</strong>缩略图只能读 onlineViewable 的正式副本。建议图片生成最长边约 512 px 的栅格图，视频取一段有代表性的早期帧；缩放质量和桌面网格清晰度按真机测量再定。缩略图不是查看原图的替代品，图片放大仍请求原件或无损读取的显示数据。</li>
+          <li><strong>解码器：</strong>图片解码可使用受维护的 libvips/Sharp 类库（注意 HEIC 等格式取决于构建能力）；视频抽帧和可选时长探测使用受控 ffmpeg/ffprobe 子进程，固定 argv、不经 shell、不把用户文件名拼入命令。启动或首次使用时探测能力，缺少解码器只把对应缩略图标为不可用。进行中的派生任务有超时、并发上限和内存约束，恶意或损坏媒体不能拖垮服务。</li>
+          <li><strong>派生内容：</strong>缩放按 EXIF 方向摆正，剥离 EXIF/GPS 等不必要元数据，只返回显示所需像素；透明图保留合适的透明背景或格式。原图及原视频不被改写。</li>
+          <li><strong>缓存与一致性：</strong>键包含媒体 ID、原始摘要与大小、规格、派生版本；文件写入先临时再同目录原子转正，可由多个请求共享同一次生成结果。默认给可配置容量（如 256 MiB 起步）并在达到上限后淘汰，缓存完全丢失可重建。负缓存只在短期限记录失败，格式不支持不无限重试。不要以缩略图仍在磁盘为由把原件缺失的条目继续列为在线可看。</li>
+          <li><strong>隔离：</strong>缓存位于后端私有数据区而非三个备份目标，不进入用户备份日志或绿蓝统计；管理员清缓存或升级派生算法不应改媒体状态。目录权限只给服务运行账号，日志不记录缩略图原始字节或访问令牌。</li>
+        </ul>
+
+        <h3>14.8 App 在线图库结构</h3>
+        <p>现有 App 是单 Activity、Compose 状态切页，没有 Navigation Compose 与 Paging 3。在线图库沿用这一结构，不把“新增第五项”变成框架重写：以独立 ViewModel 状态、游标懒加载和一个安全的认证图片／视频请求层实现，复用现有主题、网络与错误映射。</p>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 24 · App 在线图库的建议组件与职责</caption>
+            <thead><tr><th scope="col">组件</th><th scope="col">职责</th><th scope="col">边界</th></tr></thead>
+            <tbody>
+              <tr><td><strong>OnlineLibraryScreen</strong></td><td>对应新增的 <code>AppTab.ONLINE</code>，是底部五项中的第二项“在线图库”；独立列表／图集媒体页／预览层、空态、错误与重试、保存入口与进度。</td><td>位于本地图集与任务之间；进入在线页不申请本地图片/视频读取权限。与本地 Album 详情、上传任务状态互不覆盖。</td></tr>
+              <tr><td><strong>LibraryApi + OnlineLibraryRepository</strong></td><td>读取游标页与图集摘要，把 DTO 映射到在线领域模型；用现有 ApiProfile 构造带 Bearer 的请求并统一映射认证、网络、不可用错误。</td><td>不写 <code>media_status_cache</code>，不从本地 Room 的备份状态推断在线目录。分页失败保留已加载数据并给重试，不假称完整。</td></tr>
+              <tr><td><strong>OnlineLibraryViewModel</strong></td><td>分别持有图集列表和图集详情的加载态、已加载页、刷新代次、失败态；新刷新使旧页响应失效。进程重建时重新拉网络，不依赖离线完整目录。</td><td>按用户进入、回前台与下拉刷新；不后台持续轮询图库，也不自动下载媒体。游标分页，一次只在途一个目录请求。</td></tr>
+              <tr><td><strong>AuthenticatedThumbnailLoader</strong></td><td>给缩略图请求加认证头；仅有界磁盘缓存缩略图，按当前服务器身份分区；内存缓存供同一页面复用，失败显示类型占位。</td><td>原图请求不经过有盘缓存的缩略图路径。缓存不存 token；换服务器或清除连接不命中旧分区。</td></tr>
+              <tr><td><strong>OriginalImageLoader / OnlineVideoPlayer</strong></td><td>预览图片时按目标尺寸解码原图并支持缩放；视频用 Media3 ExoPlayer + 带 Authorization 的 OkHttp 数据源按 Range 播放，播放时显示缓冲与错误。</td><td>关闭磁盘持久缓存原图／视频，只有内存与播放缓冲；不写系统图集。释放页面停止读流；重定向不得跨源携带令牌。</td></tr>
+              <tr><td><strong>RestoreCoordinator + RestoreRepository</strong></td><td>单项或整本保存的固定清单、确认信息、逐项重试、取消与可恢复状态；把任务与项写入新 Room 表。</td><td>与 UploadEngine、OperationRepository、backup_logs 解耦；保存不创建上传任务，不改原上传记录。所有成功／失败以本地发布和校验结果为准。</td></tr>
+              <tr><td><strong>RestoreService（FGS）</strong></td><td>执行下载、续传、SHA-256／大小验证、发布与进度通知；系统回收后重建，不把未完成项标成功。</td><td>独立 <code>dataSync</code> 前台服务与通知渠道，一次一个下载并发；不占上传引擎的停止／继续请求。</td></tr>
+              <tr><td><strong>SystemGalleryPublisher</strong></td><td>解析匹配的本地系统图集／规范目录，创建暂存条目，发布与验证最终显示名；处理写入权限和冲突。</td><td>只经 MediaStore 或平台允许的作用域存储，不遍历或直接改写别人的文件；失败清理仅限自己创建的待发布项。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>导航与返回：</strong><code>AppTab</code> 增加 ONLINE，并在底部条顺序中紧跟 ALBUMS。在线页拥有自己的选中图集与预览返回栈；返回从预览到图集网格再到在线图集列表。旋转／进程重建允许重取在线目录，但不得改本地 Album 的选中态或丢失进行中的上传。</li>
+          <li><strong>在线与本地视觉区分：</strong>在线网格不画绿色或蓝色备份边框，使用“在线可查看”与加载／不可用状态。从在线返回本地图集后，才按刚同步的服务端副本显示原有两色。</li>
+          <li><strong>鉴权生命周期：</strong>图片、缩略图与视频请求都从当前 ApiProfile 取 Bearer；不把令牌拼入 URL，不让图片加载器或播放器走未认证的裸 URL。服务器清除或更换时取消在途在线请求，使旧页响应失效并清除旧服务器在线缓存；令牌轮换后的 401 提示去设置，已有保存任务不删除已成功文件。</li>
+        </ul>
+
+        <h3>14.9 原样保存：固定清单、下载验证与系统图集发布</h3>
+        <p>保存是唯一会把在线原文件长期写入手机的路径。单项保存取当前条目快照；整本保存先读取该在线图集的全部分页，以实际取得的条目形成固定清单，再展示数量、总大小和手机空间。确认页不把尚未取完的目录当作全部，确认后新增的服务端项不进入原任务；已进入清单但后来不可用的项单独失败。</p>
+        <ol>
+          <li><strong>确认与预检：</strong>整本确认列出图片／视频数、总字节、当前系统图集目标与“会重新占用手机空间”的说明；用系统可用空间预检，明显不足时阻止开始或只允许选更小范围。单项可保存时也显示原名、大小和验证／发布阶段。预检不代替写入时对真实空余的检查。</li>
+          <li><strong>持久化固定任务：</strong>开始前把任务（服务器基址身份、图集 ID／显示名、清单和状态）及每项（mediaId、原名、类型、MIME、期望大小与 SHA-256）落入 Room，再启动前台服务。令牌只在原有加密设置中按需读取，不复制进 Room；任务不属于服务器，不上报为操作或日志。</li>
+          <li><strong>选择目标系统图集：</strong>用与后端一致的名称身份规则，在当前用户可见的系统图集中找匹配项。已有唯一匹配时复用其实际目录；存在多个仅大小写不同的历史目录时，优先与规范显示名完全一致者，其次按稳定顺序选择，不把本地已有目录改名或合并。没有匹配时，图片和视频按 Android 约定放入标准图片／视频目录下以规范显示名命名的图集；App 按同一桶名把两类媒体归到本地同一图集。目标卷、目录和显示名都要查询实际返回，不直接用服务端 DTO 中的物理路径。</li>
+          <li><strong>创建不可见暂存：</strong>Android 10+ 在目标 MediaStore 集合中创建 <code>IS_PENDING=1</code> 的条目（或等价官方待发布机制），持久记录自己创建的 URI／ID；Android 9 及以下需要写入权限时，先放 App 私有暂存的独占文件，验证后再不覆盖地转正并通知媒体扫描。绝不在下载开始前用原文件名创建用户可见的相册文件。</li>
+          <li><strong>流式下载与续传：</strong>对选定 mediaId 的 content 路由发 GET，保存 ETag 与响应范围。持续写入的同时计算 SHA-256 和精确字节数，不以文件扩展名、HTTP 200 或进度百分比判成功。中断后以已写入且验证的连续字节为偏移请求 Range，带 <code>If-Range</code>；ETag 改变或范围不连续则丢弃旧临时字节从头开始。进程恢复先读取持久条目的位置与内容标识，不盲信上次瞬时进度。</li>
+          <li><strong>完整验证：</strong>接收全部期望字节后，实际大小必须等于快照大小、SHA-256 等于快照摘要，且没有超出或缺少字节。失败删除／作废自己创建的待发布暂存、清理可见性，再报可重试失败；不得把损坏或不完整字节设置成可读，也不把“已收到响应”当“已保存”。</li>
+          <li><strong>冲突与幂等：</strong>发布前在目标系统图集按规范身份查同名项。已有同摘要、同大小的可读文件：本次不新建，报告“已存在”；已有同名但摘要不同或无法确认两者一致：保留旧文件，本次冲突失败，不自动加“ (1)”、不覆盖、不改扩展名。Android 10+ 插入后须核对最终 DISPLAY_NAME 未被系统自动加后缀；如被改名，撤销本次待发布项并报告冲突，原文件不动。写入竞态由独占创建／最终核对兜底。</li>
+          <li><strong>原子可见与刷新：</strong>完整验证且最终名正确的同一步完成后才清 <code>IS_PENDING</code>／通知扫描。通知本地图集重新读取 MediaStore 并对新可见项走原有状态查询：全部启用目录已校验才是绿色，只有部分已校验仍是蓝色 <code>k/n</code>；不靠保存成功本地写绿。没有新的备份 operation、item、用户日志或自动上传；用户以后主动选择重试副本时仍走原机制。</li>
+          <li><strong>结果与清理：</strong>进度至少显示总数、已保存、已存在、已校验待发布、失败／跳过与当前项；整批列表可重试失败项，只处理失败项，已存在项不重复写。取消使协调器停止新项，当前响应中止，删除本次未发布的暂存，保留已发布文件和成功结果；用户可再次从在线图集发起新任务。正常结束清理已完成临时状态，本地图集保留成品。</li>
+        </ol>
+        <div class="callout callout--warm">
+          <span class="callout__title">保存成功后可能仍是蓝色，这是正确结果</span>
+          <p>在线可查看意味着至少一个目录已校验；本地绿/蓝仍问“全部启用目录是否都已校验”。例如三个启用目标只有 A、B 有可读 VERIFIED、C 失败：在线可以看和保存；保存成功后本地项仍显示蓝色 <code>2/3</code>，因为它仍是同一备份对象，不新增任务、不虚增成功。用户重试 C 成功并经服务端确认后才变绿。</p>
+        </div>
+
+        <h3>14.10 安全、隐私与缓存隔离</h3>
+        <ul>
+          <li><strong>认证覆盖每种字节：</strong>目录、分页、封面缩略图、单张缩略图、HEAD、GET、Range 与错误响应都先认证；媒体 URL 不带头部以外的秘密，不创建无需令牌的临时下载链接。把令牌加在每次请求的 Authorization，禁止跨主机重定向转发。管理员 Cookie 和 App Bearer 保持原有隔离。</li>
+          <li><strong>ID 不是路径：</strong>客户端只传服务端下发的图集标识和媒体 ID；路径由服务端以规范图集身份解析到已登记目标正式目录，拒绝路径穿越、绝对路径、NUL、链接越界与非法编码。错误不透露服务器路径；日志与响应中的内部关联只给诊断，不混入用户备份日志。</li>
+          <li><strong>内容响应：</strong>显式准确的类型、<code>Content-Length</code>、<code>Content-Disposition</code>（原文件名按标准编码）、<code>X-Content-Type-Options: nosniff</code>；不执行上传内容中的脚本，不把媒体内容当 HTML。图片／视频由原生解码器显示，缩略图解码在受约束进程内进行；损坏媒体不使服务崩。</li>
+          <li><strong>禁止原文件缓存：</strong>完整内容响应使用私有 no-store 语义；App 对预览原图与视频禁用持久磁盘缓存，只在内存／播放缓冲保存当前内容。缩略图允许的磁盘缓存独立、限容并按服务器分区；用户清除连接即丢弃其索引与未完成任务作用域。不在日志、崩溃上报或统计 SDK 中放令牌或媒体字节。</li>
+          <li><strong>隐私告知：</strong>缩略图剥离 EXIF/GPS；完整原图与保存后的系统文件仍保留拍摄位置等元数据，用户查看或取回时服务端无法替你脱敏。只有用户明确保存才在公开系统图集中新增文件，文件随系统相册可见性管理，应用不额外公开存放。</li>
+          <li><strong>后台与权限：</strong>Android 17+ 的本地网络权限沿用现有流程；保存时通知权限拒只影响通知显示，不绕过前台服务规则。旧系统写入权限只在首次保存时按需申请，拒绝仅阻止保存。前台服务被系统回收或到达时限时保存进入可恢复／暂停状态，不能继续伪装常驻。</li>
+        </ul>
+
+        <h3>14.11 失败、恢复与用户可见结果</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 25 · 在线图库主要异常的设计结果；任何恢复都不把未校验内容当成功</caption>
+            <thead><tr><th scope="col">情况</th><th scope="col">系统行为</th><th scope="col">用户结果 / 下一步</th></tr></thead>
+            <tbody>
+              <tr><td>未配置服务器 / 地址不可达 / 认证失败</td><td>不构造空图库列表；分别返回无配置、连接不可达、401 并保留原有本地任务。</td><td>引导去设置或重试；不把网络或令牌错误显示成“没有照片”。</td></tr>
+              <tr><td>图集所有候选文件缺失、不可读或大小不符</td><td>不列为在线可查看；若页面已显示则下一次刷新移除或标不可用，不返回缩略图冒充原图。</td><td>显示该图集/媒体当前不可用，可刷新；备份状态不因读请求被自动改动。</td></tr>
+              <tr><td>首选副本不可读，另一 VERIFIED 副本可读</td><td>响应开始前换到另一个合格副本；任一已发出响应后不再混拼。</td><td>用户正常看到同一内容，不暴露目标路径与切换细节。</td></tr>
+              <tr><td>缩略图无法解码／视频抽帧失败</td><td>返回非致命缩略图错误；媒体仍在目录中，原件 GET 不因此关闭。</td><td>类型占位；可尝试查看或保存原文件。</td></tr>
+              <tr><td>设备不支持视频编码／缓冲暂不可用</td><td>播放器给可读错误；不把文件转码充数；可直接下载原文件单独验证。</td><td>提示“此视频无法在手机播放，可保存原文件”；允许重试或保存。</td></tr>
+              <tr><td>保存中网络断、进程被杀或到达系统时限</td><td>持久任务保留；未确认项不可见。恢复时用 ETag、长度与 SHA 判断续传或重来。</td><td>在线页和通知显示未完成／暂停，联网后可继续；未完成残片绝不展示。</td></tr>
+              <tr><td>保存同名同内容／同名异内容</td><td>同内容跳过新建；异内容或其他无法确认项阻断并保留旧文件，不自动改名。</td><td>分别显示“已存在”或冲突原因；其他项继续，冲突项由用户处理手机旧文件后再重试。</td></tr>
+              <tr><td>空间不足／写入权限拒绝／SHA 或大小不符</td><td>不发布；只清理本次待发布暂存，已成功项保留。权限仅在旧系统保存路径按需请求。</td><td>显示具体可操作原因；释放空间、授权或重试，原文件与服务端数据不变。</td></tr>
+              <tr><td>清除／更换服务器连接</td><td>取消旧服务器在途在线查询与未完成保存，清理其未发布暂存与缓存作用域；成功发布的本地文件不删。</td><td>提示哪些未完成保存已取消；重新配置同一服务器后可重新发起，不复用别服务器数据。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>14.12 测试与需求追溯</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 26 · 在线图库验收到设计与验证方式的追溯</caption>
+            <thead><tr><th scope="col">验收</th><th scope="col">主要设计</th><th scope="col">最低验证方式（实施后执行）</th></tr></thead>
+            <tbody>
+              <tr><td>AC-22</td><td>14.2、14.8：五项导航、独立 ONLINE 状态、无本地依赖</td><td>Compose/状态测试 + 真机删除本地文件或撤销媒体权限后实际打开；上传期间切换在线页确认任务持续。</td></tr>
+              <tr><td>AC-23</td><td>14.3、14.6：资格谓词、VERIFIED/可读、回退、不降级 staging</td><td>临时真实目录与 SQLite 的后端集成测试覆盖仅暂存、失败、人工文件、缺 A 有 B、全部缺；验证读取前后副本/日志行无写变化；真机异常展示。</td></tr>
+              <tr><td>AC-24</td><td>14.3、14.5：规范图集身份、跨目标媒体去重</td><td>迁移后别名数据夹具与真实副本；断言一个图集、正确显示名、媒体数而不是副本数、目录未被重命名。</td></tr>
+              <tr><td>AC-25</td><td>14.5、14.6、14.8：认证看图、缩略图非原件、缩略图失败不隐藏</td><td>后端媒体路由鉴权、Range/HEAD 测试；真机图片缩放、视频播放、失败解码样例；查看前后系统媒体库、服务端目标与日志不变。</td></tr>
+              <tr><td>AC-26</td><td>14.4、14.8、14.10：作用域缓存、禁止原图盘缓存、无离线承诺</td><td>检查请求缓存策略与 Coil/ExoPlayer 配置的协议测试；清空网络与换服务器端到端测试；检查 App 数据目录无完整原图。</td></tr>
+              <tr><td>AC-27</td><td>14.9：单项保存、暂存不可见、摘要后发布、对应系统图集与原状态</td><td>恢复状态机 JVM 测试 + 真机保存 JPEG/PNG 与视频；手机文件与服务端 SHA-256/字节数比较；全目录与部分目录媒体分别验证绿/蓝并检查无新操作/日志。</td></tr>
+              <tr><td>AC-28</td><td>14.9：固定整本快照、逐项结果、独立失败、只重试失败</td><td>协调器单元／集成测试并发失败与新增项；真机混合图片视频整本保存，检查无 ZIP、成功项保留、失败清单及重试计数。</td></tr>
+              <tr><td>AC-29</td><td>14.8、14.9：独立 FGS、持久任务、Range 续传、取消</td><td>可注入的下载流模拟断网/ETag 改变/进程死亡恢复；真机大视频锁屏、开关网络与取消，发布前后摘要与残留检查。</td></tr>
+              <tr><td>AC-30</td><td>14.9：同内容幂等、同名异内容不改名、失败不发布</td><td>MediaStore 规划与冲突纯逻辑测试 + 真机已有同名文件/重复保存/空间不足/校验失败注入；确认旧文件与原件摘要不变。</td></tr>
+              <tr><td>AC-31</td><td>14.5、14.6、14.10：全路由认证、ID 边界、Range、只读、缓存隔离</td><td>后端 HTTP 测试未认证目录/缩略图/content/HEAD、恶意 ID、各种 Range/If-Range/416、ETag、缓存头；目录快照确认读写未改目标与数据库；并发读取时上传/复制回归。</td></tr>
+              <tr><td>AC-32</td><td>14.8～14.10：MediaStore 分版本发布与按需写入权限</td><td>旧系统权限拒绝/授权真机或等效环境；Android 10+ 作用域存储真机保存/冲突/取消/恢复/重启后媒体库可见性；列出实际设备与版本，不把模拟器通过写成全部真机。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="micro">自动化最低集：资格谓词与不写状态、规范图集去重、分页排序、认证/范围/缓存协议、缩略图来源与隔离、恢复状态机、断点与摘要、命名冲突和幂等。需要目标真机人工验证：真实系统图集的可见性和文件摘要、不同 Android 版本权限、播放器解码/锁屏恢复、厂商前台服务策略。性能测试需记录媒体数量、单文件大小、网络与设备，不预先承诺未测量的吞吐。</p>
+
+        <h3>14.13 实施切片、非目标与完成条件</h3>
+        <div class="table-wrap" tabindex="0">
+          <table>
+            <caption>表 27 · 在线图库增量建议实施顺序；每片先测试后接线，功能未完成不得显示假数据</caption>
+            <thead><tr><th scope="col">切片</th><th scope="col">交付</th><th scope="col">完成判据</th></tr></thead>
+            <tbody>
+              <tr><td><strong>M0 只读模型</strong></td><td>LibraryReadService、资格谓词、规范图集聚合、游标 DTO、认证 GET 路由与错误码；不接 UI。</td><td>AC-23/24 自动测试通过；数据库读取无写副作用；未认证全部 401。</td></tr>
+              <tr><td><strong>M1 原文件与缩略图</strong></td><td>范围流、HEAD/ETag/If-Range、回源与中止；可选解码器及限容私有缓存。</td><td>AC-25/31 协议与真实文件测试；不可解码格式不隐藏原文件；并发浏览不影响备份写入。</td></tr>
+              <tr><td><strong>M2 App 在线浏览</strong></td><td>第五 Tab、目录/游标网格、认证缩略图与原件预览、视频播放、全错误态与缓存策略。</td><td>AC-22/25/26 通过；无原图持久缓存，无本地权限依赖。</td></tr>
+              <tr><td><strong>M3 原样保存</strong></td><td>局部 Room 迁移、RestoreCoordinator/Service、范围续传、系统图集发布、冲突/幂等、本地状态同步。</td><td>AC-27～30 测试通过；保存后原字节一致，未验证不可见，不创建备份任务/日志。</td></tr>
+              <tr><td><strong>M4 真机与硬化</strong></td><td>Android 版本矩阵、权限、前后台/锁屏/取消恢复、真实大视频与大量相册、安全与性能检查。</td><td>AC-29～32 有记录；失败均可解释、可恢复；更新 API_CONTRACT、README 与验证文档。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>非目标：</strong>不在本增量做公网访问或公开链接、在线编辑与远程删除、离线完整图库、自动下载或自动缓存整段视频、服务端转码、内容去重/版本链、跨多用户权限、把目标文件夹直接当静态站点。若日后要求其中任一项，应另立需求增量，重新评审认证、隐私、存储与性能。</p>
+        <div class="callout callout--quiet">
+          <span class="callout__title">v0.2 增量设计完成定义</span>
+          <p>读完本章，应能明确三件事：哪些服务端对象可被在线查看；怎样在不泄露未校验数据的前提下安全地流式看图/视频；用户明确保存时，怎样证明字节完整后才原样落入对应系统图集。实现完成必须同时满足 AC-22～AC-32，本文档本身不代表已经编码或真机通过。</p>
         </div>
       </section>
 
@@ -1620,15 +1895,16 @@ Idempotency-Key: 018f...a7
 
   <footer class="doc-footer">
     <div>
-      <p class="eyebrow">END OF DOCUMENT · PHASE 02 · v0.1</p>
-      <h2>设计让恢复可证明，再让代码去实现。</h2>
-      <p>本说明书是第二阶段技术设计评审稿，不是已完成实现。所有设计以 IB-REQ-001 v1.0 为边界，不静默改变已确认需求。</p>
+      <p class="eyebrow">END OF DOCUMENT · PHASE 02 · v0.2</p>
+      <h2>只从已校验的那一份取回；证明完整之后，才让手机看见。</h2>
+      <p>IB-TD-001 v0.2 是在线图库增量技术设计，不是该增量已经实现或已验收的证明。第 01～13 节为备份基线，现行增量以 IB-REQ-001 v1.1、第 14 章与之后的实现验证记录为准。</p>
     </div>
     <dl>
       <div><dt>文档编号</dt><dd>IB-TD-001</dd></div>
-      <div><dt>版本</dt><dd>v0.1 评审稿</dd></div>
-      <div><dt>日期</dt><dd>2026-12-19</dd></div>
+      <div><dt>版本</dt><dd>v0.2 在线图库增量设计</dd></div>
+      <div><dt>日期</dt><dd>2026-12-21</dd></div>
     </dl>
+    <p class="micro"><strong>版本记录：</strong> v0.1 · 2026-12-19 · 备份基线技术设计评审稿（保留在第 01～13 节；后续备份与客户端能力已实现并分别验证）。<br><strong>v0.2 · 2026-12-21 · 在线图库增量设计：</strong>对应 IB-REQ-001 v1.1。新增第 14 章，确定 LibraryReadService 派生只读视图与资格谓词、规范图集去重、认证分页接口、原文件 Range 流与强 ETag、缩略图派生缓存、App 第五入口和缓存隔离，以及先验证后发布到系统图集的独立保存任务；给出 AC-22～AC-32 的验证追溯和实施切片。本增量尚未编码。</p>
     <p class="doc-footer__edit">编辑提示：点击页首“编辑报告”直接改内容；点击“下载 HTML 副本”保存修改。文件不依赖外部字体、脚本、图片或网络，可离线阅读，也可用文本编辑器维护源码。</p>
   </footer>
 

@@ -1,7 +1,9 @@
 # 照片备份 · Android App
 
-第三阶段手机端实现，依据 `IB-REQ-001 v1.0` 与技术设计说明书 v0.1。  
+第三阶段手机端实现，原始依据 `IB-REQ-001 v1.0` 与技术设计说明书 v0.1；此后已落地图集大小写身份合并与逐张上传后立即校验。
 第四阶段已新增真实后端 [backEnd](../backEnd/README.md)，并在 Android 37 模拟器完成 App ↔ 真实后端的联网联调；本目录保留 App 源码、构建产物与手机端文档。
+
+> **设计增量待实现：** 2026-12-21 已将[需求分析报告 v1.1](../document/照片备份需求分析报告.html)与[技术设计说明书 v0.2](../document/照片备份技术设计说明书.html)更新为新增“在线图库”（服务端只读浏览、单项/整本原图保存回系统图集）。该增量**尚未编码、未包含在现有 APK 或下面的已实现功能与 API 契约中**；现有运行实现和验证记录仍对应此前的本地备份基线及已落地增量。
 
 - Android：Kotlin 2.2.10、Jetpack Compose、Material 3、minSdk 23、compile/targetSdk 37
 - 本地：Room、DataStore、Android Keystore（AES-256-GCM）
