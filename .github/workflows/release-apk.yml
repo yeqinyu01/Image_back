@@ -1,0 +1,94 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - 'v*-build*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+
+      - name: Validate APK and release notes
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          APK="image_back/phoneApp/dist/image-back-debug.apk"
+          APP="image_back/phoneApp/app/build.gradle.kts"
+          NOTES="image_back/phoneApp/docs/releases/${RELEASE_TAG}.md"
+          VERSION_PART="${RELEASE_TAG#v}"
+          VERSION="${VERSION_PART%-build*}"
+          BUILD="${VERSION_PART##*-build}"
+
+          test -f "$APK"
+          test -f "$NOTES"
+          grep -Fq "versionName = \"${VERSION}\"" "$APP"
+          grep -Eq "^[[:space:]]*versionCode = ${BUILD}$" "$APP"
+          echo "APK release ${VERSION} (${BUILD}) matches the tag and notes."
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          APK="image_back/phoneApp/dist/image-back-debug.apk"
+          NOTES="image_back/phoneApp/docs/releases/${RELEASE_TAG}.md"
+          VERSION_PART="${RELEASE_TAG#v}"
+          VERSION="${VERSION_PART%-build*}"
+          BUILD="${VERSION_PART##*-build}"
+          TITLE="ImageBack ${VERSION} (${BUILD}) · APK"
+
+          gh release create "$RELEASE_TAG" "$APK" \
+            --verify-tag \
+            --latest \
+            --title "$TITLE" \
+            --notes-file "$NOTES"
+
+      - name: Verify uploaded APK and publish receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          APK="image_back/phoneApp/dist/image-back-debug.apk"
+          VERIFY_DIR="$RUNNER_TEMP/verified-release"
+          mkdir -p "$VERIFY_DIR"
+
+          gh release download "$RELEASE_TAG" \
+            --pattern image-back-debug.apk \
+            --dir "$VERIFY_DIR"
+          DOWNLOADED="$VERIFY_DIR/image-back-debug.apk"
+          EXPECTED_SHA="$(sha256sum "$APK" | awk '{print $1}')"
+          ACTUAL_SHA="$(sha256sum "$DOWNLOADED" | awk '{print $1}')"
+          test "$ACTUAL_SHA" = "$EXPECTED_SHA"
+          test "$(stat -c%s "$DOWNLOADED")" = "$(stat -c%s "$APK")"
+
+          ASSET_COUNT="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')"
+          test "$ASSET_COUNT" -eq 1
+          RELEASE_URL="$(gh release view "$RELEASE_TAG" --json url --jq .url)"
+          RECEIPT="$RUNNER_TEMP/release-receipt.txt"
+          {
+            echo "release_tag=${RELEASE_TAG}"
+            echo "release_url=${RELEASE_URL}"
+            echo "asset_name=image-back-debug.apk"
+            echo "asset_count=${ASSET_COUNT}"
+            echo "asset_size=$(stat -c%s "$DOWNLOADED")"
+            echo "asset_sha256=${ACTUAL_SHA}"
+          } > "$RECEIPT"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "release-verified/${RELEASE_TAG}" -m "$(cat "$RECEIPT")" HEAD
+          git push origin "refs/tags/release-verified/${RELEASE_TAG}"

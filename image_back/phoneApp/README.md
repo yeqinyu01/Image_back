@@ -160,6 +160,7 @@ cd C:\Apps\DeepSeek\workspace\image_back\phoneApp
 ```
 
 - 可安装调试包：[dist/image-back-debug.apk](dist/image-back-debug.apk)（debug 签名，仅验收用；正式发布需打 release 包并由项目方签名）。
+- GitHub 版本发布：先把与标签匹配的 `docs/releases/v<version>-build<versionCode>.md` 和最终 APK 提交到 `main`，再推送标签 `v<version>-build<versionCode>`（例如 `v1.4-build5`）。[`.github/workflows/release-apk.yml`](../../.github/workflows/release-apk.yml) 会校验标签与 `versionName/versionCode`、用仓库的临时 GitHub 令牌创建带版本的 Release 并上传 `dist/image-back-debug.apk`，随后下载回读核对大小/SHA-256 并写入 `release-verified/<tag>` 验证回执标签。`v1.4-build5` 的发布说明见 [docs/releases/v1.4-build5.md](docs/releases/v1.4-build5.md)。
 - APK SHA-256 与构建时间见[验证记录](docs/VERIFICATION.md)。
 - 首次启动必须由用户在系统弹窗授予媒体权限；通知权限在首次确认备份时再申请。拒绝通知不阻止媒体权限和前台服务工作，只是系统不显示通知内容。
 - 在“设置”填入已运行后端的局域网 IPv4/域名和端口、管理员生成的单客户端令牌，“验证并保存”。Android 17+ 首次会再弹出“本地网络”权限，要选择允许。当前仅支持局域网 HTTP；跨公网需在上线前部署 HTTPS，不能直接把本版明文通道暴露公网。
