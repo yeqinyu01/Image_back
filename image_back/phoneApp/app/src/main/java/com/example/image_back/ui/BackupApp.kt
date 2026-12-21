@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.ReceiptLong
@@ -29,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -51,10 +53,15 @@ import com.example.image_back.ui.media.AlbumsScreen
 import com.example.image_back.ui.media.MediaEvent
 import com.example.image_back.ui.media.MediaPermissions
 import com.example.image_back.ui.media.MediaViewModel
+import com.example.image_back.ui.online.OnlineLibraryScreen
+import com.example.image_back.ui.online.OnlineLibraryViewModel
 import com.example.image_back.ui.settings.SettingsScreen
 import com.example.image_back.ui.settings.SettingsViewModel
 import com.example.image_back.ui.tasks.TasksScreen
 import com.example.image_back.ui.tasks.TasksViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 @Composable
@@ -65,11 +72,13 @@ fun BackupApp(container: AppContainer) {
     val tasksVm: TasksViewModel = viewModel(factory = factory)
     val logsVm: LogsViewModel = viewModel(factory = factory)
     val settingsVm: SettingsViewModel = viewModel(factory = factory)
+    val onlineVm: OnlineLibraryViewModel = viewModel(factory = factory)
 
     val mediaState by mediaVm.state.collectAsStateWithLifecycle()
     val tasksState by tasksVm.state.collectAsStateWithLifecycle()
     val logsState by logsVm.state.collectAsStateWithLifecycle()
     val settingsState by settingsVm.state.collectAsStateWithLifecycle()
+    val onlineState by onlineVm.state.collectAsStateWithLifecycle()
 
     var tab by rememberSaveable { mutableStateOf(AppTab.ALBUMS) }
     val snackbar = remember { SnackbarHostState() }
@@ -102,6 +111,31 @@ fun BackupApp(container: AppContainer) {
         }
     }
 
+    val storageWritePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            requestNotificationsIfNeeded()
+            onlineVm.confirmSave()
+        } else {
+            scope.launch {
+                snackbar.showSnackbar("未授予存储写入权限，无法保存到手机；在线查看不受影响，可稍后重试。")
+            }
+        }
+    }
+
+    fun confirmOnlineSave() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            storageWritePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            requestNotificationsIfNeeded()
+            onlineVm.confirmSave()
+        }
+    }
+
     /**
      * Android 17 (API 37) requires a runtime "local network" grant for plain
      * LAN HTTP, including the emulator's 10.0.2.2 host alias. Request it at
@@ -121,18 +155,24 @@ fun BackupApp(container: AppContainer) {
 
     val openSettings: () -> Unit = {
         if (mediaState.albumName != null) mediaVm.closeAlbum()
+        onlineVm.closeAlbum()
         tab = AppTab.SETTINGS
     }
     val openLogs: () -> Unit = {
         if (mediaState.albumName != null) mediaVm.closeAlbum()
+        onlineVm.closeAlbum()
         tab = AppTab.LOGS
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentTab by rememberUpdatedState(tab)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 mediaVm.onAppResumed()
+                if (currentTab == AppTab.ONLINE) {
+                    withLocalNetworkPermission { onlineVm.onVisible() }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -156,12 +196,22 @@ fun BackupApp(container: AppContainer) {
     LaunchedEffect(logsVm) {
         logsVm.messages.collect { message -> scope.launch { snackbar.showSnackbar(message) } }
     }
+    LaunchedEffect(onlineVm) {
+        onlineVm.messages.collect { message -> scope.launch { snackbar.showSnackbar(message) } }
+    }
+    LaunchedEffect(container.restoreEngine, mediaVm) {
+        container.restoreEngine.savedRevision.drop(1).collectLatest {
+            // Coalesce a whole-album burst into a single MediaStore rescan.
+            delay(350)
+            mediaVm.onAppResumed()
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            if (mediaState.albumName == null) {
+            if (mediaState.albumName == null && onlineState.selectedAlbumId == null) {
                 BackupBottomBar(
                     selected = tab,
                     activeTasks = tasksState.operations.count {
@@ -215,6 +265,42 @@ fun BackupApp(container: AppContainer) {
                     onOpenSettings = openSettings,
                     modifier = contentModifier,
                 )
+                AppTab.ONLINE -> {
+                    LaunchedEffect(Unit) {
+                        withLocalNetworkPermission { onlineVm.onVisible() }
+                    }
+                    OnlineLibraryScreen(
+                        state = onlineState,
+                        onRefreshAlbums = {
+                            withLocalNetworkPermission {
+                                onlineVm.refreshAlbums(showSpinner = onlineState.albums.isEmpty())
+                            }
+                        },
+                        onLoadMoreAlbums = { withLocalNetworkPermission { onlineVm.loadMoreAlbums() } },
+                        onOpenAlbum = { album ->
+                            withLocalNetworkPermission { onlineVm.openAlbum(album) }
+                        },
+                        onCloseAlbum = onlineVm::closeAlbum,
+                        onRefreshAlbum = {
+                            withLocalNetworkPermission {
+                                onlineVm.refreshCurrentAlbum(showSpinner = onlineState.media.isEmpty())
+                            }
+                        },
+                        onLoadMoreMedia = { withLocalNetworkPermission { onlineVm.loadMoreMedia() } },
+                        onOpenPreview = onlineVm::openPreview,
+                        onClosePreview = onlineVm::closePreview,
+                        onSaveSingle = onlineVm::requestSaveSingle,
+                        onSaveAlbum = onlineVm::requestSaveAlbum,
+                        onDismissSave = onlineVm::dismissSaveConfirmation,
+                        onConfirmSave = { confirmOnlineSave() },
+                        onOpenSettings = openSettings,
+                        onRetryRestore = onlineVm::retryRestore,
+                        onResumeRestore = onlineVm::resumeRestore,
+                        onCancelRestore = onlineVm::cancelRestore,
+                        onDismissRestore = onlineVm::dismissRestore,
+                        modifier = contentModifier,
+                    )
+                }
                 AppTab.TASKS -> TasksScreen(
                     state = tasksState,
                     onStop = tasksVm::requestStop,
@@ -273,6 +359,7 @@ private fun BackupBottomBar(
 ) {
     val specs = listOf(
         TabSpec(AppTab.ALBUMS, Icons.Rounded.PhotoLibrary),
+        TabSpec(AppTab.ONLINE, Icons.Rounded.CloudDownload),
         TabSpec(AppTab.TASKS, Icons.Rounded.CloudUpload),
         TabSpec(AppTab.LOGS, Icons.Rounded.ReceiptLong),
         TabSpec(AppTab.SETTINGS, Icons.Rounded.Settings),

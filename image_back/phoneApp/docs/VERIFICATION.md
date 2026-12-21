@@ -160,3 +160,51 @@
 - `OperationProgressTest` 2 项验证 1→2 已上传、1 已结束/已校验、1 校验中及失败/NOOP/冲突计数口径；`UploadPipelineTest` 2 项验证陈旧快照下不能越级上传下一张、第一张 DONE 后才选下一张、失败不阻塞后续。
 - App 侧已适配服务器返回的规范图集名（本地任务标题保留来源拼写），状态缓存仍按原图集别名；服务器迁移和真实库演练结果见 [后端验证记录第8节](../../backEnd/docs/VERIFICATION.md)。
 - 本次升级安装时 `adb devices` 列表为空（手机未连接），因此 v1.1 尚未写入手机；已保留原安装数据不受影响，待设备重新连接后可执行 `adb install -r dist\image-back-debug.apk` 覆盖安装。本轮没有在真机重跑完整逐张上传，真机行为验证以自动化/真实后端隔离测试为准，不能把旧 v1.0 的真机记录当作本次结果。
+
+## 10. 2026-12-21 在线图库 App 端编码（后端只读接口尚待实现）
+
+### 10.1 范围、构建与测试
+
+- 本轮按 IB-REQ-001 v1.1 / IB-TD-001 v0.2 编码 **Android App 端**：五个一级 Tab、在线图集/媒体页、认证缩略图与图片/视频预览、单项和整本原集保存、Room v2 本地恢复任务、系统图集发布器、保存 FGS/通知、容量预检与缓存隔离。
+- 版本升为 **versionCode 3 / versionName 1.2**；新增依赖 `coil-network-okhttp 3.3.0`、`media3-datasource-okhttp 1.8.0`（与既有 Coil/Media3 版本组一致）。Manifest 新增仅 API≤28 需要的 `WRITE_EXTERNAL_STORAGE` 和独立 `RestoreForegroundService`；原上传服务不变。
+- 执行 `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain`：**BUILD SUCCESSFUL**；**11 个测试套件、48 个 JVM tests / 48 passed，0 failures / 0 skipped**；`lintDebug` **0 errors / 12 warnings**（为既有依赖更新提示等非阻断项，新增代码的 API24 兼容错误已修复）。
+- 新 debug APK：`dist/image-back-debug.apk`，与 `app/build/outputs/apk/debug/app-debug.apk` 完全相同；**25,539,131 字节，SHA-256 `7EB52539BC8FE50AE1270427B9030EC3A8F75AD6E66C3362FBCD0E5A0C2470AF`**，构建时间 2026-12-21 21:06:27（本机时间）。
+- 新测试：`OnlineLibraryApiTest` 6、`AlbumIdentityTest` 2、`RestoreResponsePolicyTest` 5、`RestoreProgressTest` 2、`RestoreSpaceTest` 2，共新增 17 项；其余为原有上传、状态、选择与协议测试，全部保留并通过。Room schema 新增 `app/schemas/.../2.json`。
+
+### 10.2 模拟器验证环境
+
+- 设备：Android 37 测试 AVD `phoneApp_API_37`（x86_64，无窗口），通过 ADB 安装。安装 v1.2(3) 后包版本正常，原 v1.1 数据保留；首次进入在线图库弹出并实际授予 Android 17 本地网络权限。
+- 正式后端当前没有 `/api/v1/library`，宿主机也无可用的正式后端进程。为验证 App 界面/下载/发布链，临时启动了一个**不提交仓库、只在本机验收期间使用**的 Node HTTP 契约服务（`/health`、已有 `/api/v1/settings/backfill`、`/api/v1/media/status` 及第 10 节在线接口）。该服务接受 App 已保存的任意非空 Bearer，只记录 `authPresent`、路径与 Range 头，不记录令牌值。它用模拟器上本来就有的合成测试媒体导出的 3 个文件（2 JPG + 1 MP4，重命名为 `online_smoke_*`）作为测试夹具，返回一个规范图集“验收相册”的分页目录（2→1 项第二页）；不来自正式后端或用户私人图库，也不属于项目交付物。
+- 因此以下均为 **App + 临时契约服务在模拟器上的实际交互结果**，证明 App 端功能路径和界面可用；**不是正式后端通过，不是真机/全机型验证**。临时服务、测试夹具、模拟器数据均不提交 Git。
+
+### 10.3 实际交互结果
+
+| 场景 | 实际观察 |
+|---|---|
+| 升级安装与首屏 | `adb install -r` 新 APK 成功，`dumpsys package` 为 versionCode=3/versionName=1.2。启动无 FATAL EXCEPTION。本地图集保留原有 Camera/Screenshots/旅行相册及上传数据，底部显示五个文字 Tab，在线图标与任务图标区分。 |
+| 未配置 / 无网络 / 不兼容 | 未保存服务器的干净状态显示“先连接你的服务器 → 去设置”；正式接口未启动/不可达时显示“无法连接在线图库”并可重试；权限对话框拒绝不读数据。根路由 404 的 App 映射为“当前服务版本不支持在线图库”（后端实现之前预期如此）。 |
+| 在线目录与分页 | 临时服务返回 1 个图集“验收相册”，App 实际显示规范名、在线只读标识、3 项、图片 2 / 视频 1、2.8 MB 及封面；请求为 `GET /api/v1/library/albums?limit=50`，带 Bearer，无令牌 URL。进入后第一次媒体页返回前 2 项、`nextCursor=m:2`，App 自动加载第二页并显示全部 3 个不同缩略图；缩略图请求均带认证，无原文件混用。 |
+| 图片预览与只读 | 点第一张图，观测 `GET .../smoke-img-a/content` 200 带 Bearer；App 全屏原图可显示/缩放，标题显示原名、图集、图片、54.5 KB，底部明确“保存原文件到手机”。服务端夹具未被改写；查看和返回后系统图集没有自动出现该文件。 |
+| 视频流 | 点视频预览后，观测 ExoPlayer 向同一认证 content 路由发出初始请求及 `Range: bytes=2840583-`、`Range: bytes=48-` 等真实范围请求，画面显示实际视频帧与 0:03 时长；不是先整段下载。未发生播放/解码 FATAL。 |
+| 单项保存与校验 | 点“保存原文件到手机”弹出确认框：原名、图片/JPEG/大小，并说明原文件将写入匹配系统图集、完整校验、不覆盖、仅本机、不写绿/任务/日志。确认后独立 FGS 通知 4202 启动，完成后任务 Room 行 `COMPLETED`，项状态 `SAVED`，`localMediaStoreId=39`；MediaStore 查得 `_display_name=online_smoke_a.jpg`、`relative_path=Pictures/验收相册/`、`_size=55836`、`is_pending=0`。从模拟器系统图集拉出的文件 SHA-256 与临时服务原文件一致（`322B53D6…B5A976`）。 |
+| 整本三项保存 | 点“保存整个图集”先拉完两页目录得到 3 项固定清单，确认框实际显示“3 项（图片 2、视频 1）· 2.8 MB”。确认后 Room 第二任务 `COMPLETED`：第 1 项 `ALREADY_EXISTS`（系统媒体 ID 39，同内容不重复），第 2 项 `SAVED`（ID 40），第 3 项 `SAVED`（ID 42）；未打包 ZIP。服务端仅收到对应 3 个 content GET（图片/视频各一），无上传/操作/下载日志端点调用。 |
+| 视频保存字节与路径 | 照片落在 `Pictures/验收相册/`，视频落在 `Movies/验收相册/`，系统 `BUCKET_DISPLAY_NAME` 均为“验收相册”，App 本地图集按名称归为同一相册。拉出第二张图与视频计算 SHA-256，分别与夹具 `B5EF34E1…3F1058`、`05BD857A…BD8F5` 一致；源/保存大小分别为 64,439 B、2,848,208 B。 |
+| 幂等、系统相册与本地状态 | 三项保存后本地图集从 3 个/8 项变为 4 个/9 项，新增“验收相册”，重复保存首项显示已存在而非新增副本。最终 APK 中，进入新恢复的本地图集会自动补算缺失指纹并调用既有 `POST /api/v1/media/status`；临时状态接口返回已校验 1/1 后，3 项全部显示绿色 `已备份 1/1`。这验证“保存后刷新并重新向服务端确认”，不是本地写绿；若服务端只返回部分目录校验，原规则仍应为蓝色 `k/n`。 |
+| 缓存与临时文件 | App cache 下可见 `online_thumbnails/<base-url-hash>/` 仅 64 MiB 有界缩略图数据及 Coil journal；未观察到查看时把完整原图写入这一缓存，`coil3_disk_cache` 空；完成/取消后 `restore_staging` 清空。正式发布前待写入内容使用 App 私有 staged 原文件，只有确认保存才会进入系统相册，`IS_PENDING` 对非本 App 不可见。 |
+
+截图（均来自上述临时契约服务 + 模拟器合成数据，不代表正式后端）：[在线图集列表](screenshots/18-online-gallery-albums.png)、[在线图片预览](screenshots/19-online-image-preview.png)、[整本三项保存确认](screenshots/20-online-batch-save-confirm.png)、[三项保存后已保存 2 / 已存在 1](screenshots/21-online-batch-saved.png)、[视频认证 Range 预览](screenshots/22-online-video-range-preview.png)、[本地图集出现恢复文件并由服务端确认](screenshots/23-local-album-after-restore.png)。
+
+### 10.4 本轮发现并修正的问题
+
+- 新恢复项的原始 SHA 已随任务保存，但本地图集缺少新的 `fingerprint_cache` 行：首次打开“验收相册”时原逻辑只查缓存，看到灰色“未同步”，手动点同步才变绿。已改为**打开本地图集时对缺失/变化的指纹按需计算**再走原状态查询；用最终 APK 重新进入后，3 个恢复项未经手动同步均自动由服务端确认显示绿色 1/1。此改动只影响按需补算缺失指纹，不把未确认项预先写绿。
+- lint 捕获 `ConcurrentHashMap.newKeySet()` 需 API 24 而 minSdk 23；已改用 API 23 可用的 `Collections.newSetFromMap(ConcurrentHashMap())`，并修正两个新增样式/API 提示。当前 lint 0 error。
+- 代码复查补充：保存前容量按“总字节 + 最大单文件副本”预检；旧系统写入权限仅保存时请求；状态改写缓存按服务器 base hash 分区，解除服务器时清 online cache 并取消旧服务器未完成任务；Android 17 本地网络权限请求后只续接已确认的读取动作。
+
+### 10.5 明确尚未验证 / 仍需下一步
+
+- **正式后端未实现** `/api/v1/library`：须据此 App 契约实现 `LibraryReadService`、认证路由、资格检查/回退、Range/If-Range、缩略图派生缓存和真实已校验文件测试；之后才能把 App 连正式后端完成 AC-22～AC-32 端到端。本轮任何“成功”均不能作为正式后端接口已存在的依据。
+- 临时契约服务接受任意非空令牌，不是安全测试；认证头缺失/错误拒绝、ID 编码、DTO 校验与 Range 解析由 App 的 JVM 协议测试和真实临时服务请求日志分别覆盖。正式后端仍必须自己验证认证、路径穿越、文件不可读/丢失等。
+- 未在实体机验证 Android 6–9 legacy 的 `WRITE_EXTERNAL_STORAGE`、隐藏暂存+硬链接/rename 发布路径（只编译通过并有静态逻辑）；Android 10+ 临时服务/模拟器实测成功，不代表所有 OEM MediaStore 实现。
+- 未对正式服务做真实视频/缩略图解码测量；临时服务的视频缩略图是预先合成的占位图，仅验证 App 展示。App 端真实视频播放通过临时契约服务的原始 MP4 Range 流成功。
+- 本轮实际跑通了单项保存和整本三项保存及幂等；**未在界面故障注入**下逐项验证取消清理、进程强杀后暂停/恢复、SHA 错配、磁盘不足、同名异内容冲突与旧服务器任务取消。这些路径已编码且 `RestoreResponsePolicy`/进度/容量/响应单元测试覆盖纯逻辑；需要正式后端和模拟器/真机故障注入进一步验收，不能声称全部通过。
+- 未连接实体手机；本轮只在测试 AVD 上验证，APK 尚未安装到用户真机。之前的 realme v1.0/v1.1 真机记录不适用于在线图库。

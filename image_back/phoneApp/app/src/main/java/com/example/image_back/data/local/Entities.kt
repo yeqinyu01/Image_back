@@ -126,3 +126,69 @@ data class PendingOperationWithItems(
 ) {
     val orderedItems: List<PendingItemEntity> get() = items.sortedBy { it.ordinal }
 }
+
+/**
+ * A local-only, user-confirmed restore from the online library. It never
+ * creates a server operation or a backup log. The token is deliberately not
+ * part of this table.
+ */
+@Entity(
+    tableName = "restore_tasks",
+    indices = [
+        Index(value = ["serverBaseUrl", "state"]),
+        Index(value = ["createdAtMs"]),
+    ],
+)
+data class RestoreTaskEntity(
+    @androidx.room.PrimaryKey
+    val localId: String,
+    val serverBaseUrl: String,
+    val albumId: String,
+    val albumName: String,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+    /** RUNNING / PAUSED_SYSTEM / COMPLETED / PARTIAL / FAILED / CANCELLED */
+    val state: String,
+    val lastError: String? = null,
+)
+
+@Entity(
+    tableName = "restore_items",
+    primaryKeys = ["taskId", "ordinal"],
+    foreignKeys = [
+        ForeignKey(
+            entity = RestoreTaskEntity::class,
+            parentColumns = ["localId"],
+            childColumns = ["taskId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["taskId"]), Index(value = ["state"])],
+)
+data class RestoreItemEntity(
+    val taskId: String,
+    val ordinal: Int,
+    val mediaId: String,
+    val originalName: String,
+    val mediaKind: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val sha256: String,
+    /** PENDING / RUNNING / SAVED / ALREADY_EXISTS / CONFLICT / FAILED / CANCELLED */
+    val state: String = "PENDING",
+    val receivedBytes: Long = 0,
+    val etag: String? = null,
+    val pendingUri: String? = null,
+    val savedUri: String? = null,
+    val localMediaStoreId: Long? = null,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
+data class RestoreTaskWithItems(
+    @Embedded val task: RestoreTaskEntity,
+    @Relation(parentColumn = "localId", entityColumn = "taskId")
+    val items: List<RestoreItemEntity>,
+) {
+    val orderedItems: List<RestoreItemEntity> get() = items.sortedBy { it.ordinal }
+}

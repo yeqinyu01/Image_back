@@ -134,6 +134,7 @@ enum class LocalOperationState {
 
 enum class AppTab(val label: String) {
     ALBUMS("图集"),
+    ONLINE("在线图库"),
     TASKS("任务"),
     LOGS("日志"),
     SETTINGS("设置"),

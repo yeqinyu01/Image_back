@@ -6,11 +6,15 @@ import com.example.image_back.data.local.AppDatabase
 import com.example.image_back.data.media.BackupStatusRepository
 import com.example.image_back.data.media.FingerprintService
 import com.example.image_back.data.media.MediaStoreSource
+import com.example.image_back.data.media.OnlineMediaSessions
 import com.example.image_back.data.remote.ApiClient
 import com.example.image_back.data.settings.SettingsStore
 import com.example.image_back.domain.LocalOperationState
 import com.example.image_back.transfer.UploadEngine
 import com.example.image_back.transfer.UploadForegroundService
+import com.example.image_back.transfer.RestoreEngine
+import com.example.image_back.transfer.RestoreForegroundService
+import com.example.image_back.transfer.SystemGalleryPublisher
 import com.example.image_back.ui.components.buildMediaImageLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,16 +43,32 @@ class AppContainer(context: Context) {
         operationRepository,
         mediaSource,
     )
+    val onlineMediaSessions = OnlineMediaSessions(appContext)
+    val restoreEngine = RestoreEngine(
+        appContext,
+        database,
+        api,
+        settingsStore,
+        SystemGalleryPublisher(appContext),
+    )
 
     /** Incremented after server settings are saved or cleared. */
     val settingsRevision = MutableStateFlow(0)
 
     fun notifySettingsChanged() {
         settingsRevision.value += 1
+        appScope.launch(Dispatchers.IO) {
+            onlineMediaSessions.clear()
+            restoreEngine.cancelTasksNotForCurrentServer()
+        }
     }
 
     fun startUploads() {
         UploadForegroundService.start(appContext)
+    }
+
+    fun startRestores() {
+        RestoreForegroundService.start(appContext)
     }
 
     /**
@@ -57,6 +77,15 @@ class AppContainer(context: Context) {
      * are then automatically resumed, while a manual PAUSED_USER is untouched.
      */
     fun onAppForeground() {
+        appScope.launch {
+            restoreEngine.prepareAfterProcessStart()
+            val profile = try {
+                settingsStore.currentProfile()
+            } catch (_: Exception) {
+                null
+            }
+            if (profile != null && restoreEngine.hasRunnableFor(profile.baseUrl)) startRestores()
+        }
         appScope.launch {
             if (!uploadEngine.serviceAvailable) {
                 operationRepository.markAllActiveSystemPaused()

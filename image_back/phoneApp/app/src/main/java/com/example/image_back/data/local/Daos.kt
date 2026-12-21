@@ -92,3 +92,41 @@ interface OperationDao {
     @Upsert
     suspend fun upsertItems(items: List<PendingItemEntity>)
 }
+
+@Dao
+interface RestoreDao {
+    @Transaction
+    @Query("SELECT * FROM restore_tasks ORDER BY createdAtMs DESC LIMIT 1")
+    fun observeLatest(): Flow<RestoreTaskWithItems?>
+
+    @Transaction
+    @Query("SELECT * FROM restore_tasks WHERE localId = :taskId LIMIT 1")
+    suspend fun getTask(taskId: String): RestoreTaskWithItems?
+
+    @Query("SELECT localId FROM restore_tasks WHERE serverBaseUrl = :baseUrl AND state IN ('RUNNING', 'PAUSED_SYSTEM') ORDER BY createdAtMs ASC LIMIT 1")
+    suspend fun nextRunnableTaskId(baseUrl: String): String?
+
+    @Query("SELECT * FROM restore_tasks WHERE state IN ('RUNNING', 'PAUSED_SYSTEM') ORDER BY createdAtMs ASC")
+    suspend fun activeTasks(): List<RestoreTaskEntity>
+
+    @Query("SELECT COUNT(*) FROM restore_tasks WHERE state IN ('RUNNING', 'PAUSED_SYSTEM')")
+    suspend fun activeCount(): Int
+
+    @Query("UPDATE restore_tasks SET state = :state, lastError = :lastError, updatedAtMs = :now WHERE localId = :taskId")
+    suspend fun updateTask(taskId: String, state: String, lastError: String?, now: Long)
+
+    @Query("UPDATE restore_tasks SET state = 'PAUSED_SYSTEM', updatedAtMs = :now WHERE state = 'RUNNING'")
+    suspend fun pauseRunningTasks(now: Long)
+
+    @Upsert
+    suspend fun upsertTask(task: RestoreTaskEntity)
+
+    @Upsert
+    suspend fun upsertItem(item: RestoreItemEntity)
+
+    @Upsert
+    suspend fun upsertItems(items: List<RestoreItemEntity>)
+
+    @Query("DELETE FROM restore_tasks WHERE localId = :taskId")
+    suspend fun deleteTask(taskId: String)
+}

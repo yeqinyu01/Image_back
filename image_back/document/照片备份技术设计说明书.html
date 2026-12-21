@@ -858,7 +858,7 @@ pre code { padding: 0; background: transparent; color: inherit; font-size: inher
       <div><dt>版本</dt><dd>v0.2 <small>增量设计</small></dd></div>
       <div><dt>修订日期</dt><dd>2026-12-21</dd></div>
       <div><dt>需求基线</dt><dd>IB-REQ-001 <small>v1.1 已定稿</small></dd></div>
-      <div><dt>状态</dt><dd>增量待评审 <small>在线图库尚未编码</small></dd></div>
+      <div><dt>状态</dt><dd>增量实施中 <small>App 已编码 · 后端待实现</small></dd></div>
     </dl>
   </header>
 
@@ -906,7 +906,7 @@ pre code { padding: 0; background: transparent; color: inherit; font-size: inher
 
         <div class="callout">
           <span class="callout__title">v0.2 增量基线与边界</span>
-          <p>第 01～13 节以原设计评审稿保留：图片和视频原字节、按图集原名归档、两色状态、永久日志、补齐、单局域网单客户端与单 HTML 配置。现行已实现的图集名称大小写身份合并、已有目录大小写复用和上传一张立即校验一张，属于本次增量之前的落地变更，应一并作为在线图库现状背景。v0.2 只交付技术设计：在线图库尚未编码、未迁移真实库、未生成 APK；任何新的产品口径以 <strong>IB-REQ-001 v1.1</strong> 与第 14 章为准。</p>
+          <p>第 01～13 节以原设计评审稿保留：图片和视频原字节、按图集原名归档、两色状态、永久日志、补齐、单局域网单客户端与单 HTML 配置。现行已实现的图集名称大小写身份合并、已有目录大小写复用和上传一张立即校验一张，属于本次增量之前的落地变更，应一并作为在线图库现状背景。v0.2 原为技术设计增量；<strong>实施进度（2026-12-21）：Android App 端已按设计编码为 1.2 (3)，并在测试 AVD + 临时契约服务上验证；正式后端只读接口仍待实现，未做正式后端端到端验证。</strong>任何新的产品口径以 <strong>IB-REQ-001 v1.1</strong> 与第 14 章为准，实际进度以工程 README 与验证记录为准。</p>
         </div>
 
         <h3>1.1 设计目标</h3>
@@ -1627,7 +1627,7 @@ Idempotency-Key: 018f...a7
 
         <div class="callout">
           <span class="callout__title">本章状态与基线</span>
-          <p>依据 <strong>IB-REQ-001 v1.1</strong> 与已关闭的 OD-01～OD-06 编写。设计仅覆盖在线图库增量，尚未编码、未修改运行库、未交付新 APK。服务端不改备份状态机、Worker 复制/校验和用户日志；App 不改原上传任务的含义，只新增一级只读浏览区与本地还原任务。</p>
+          <p>依据 <strong>IB-REQ-001 v1.1</strong> 与已关闭的 OD-01～OD-06 编写。设计仅覆盖在线图库增量。实施进度（2026-12-21）：App 端已按本设计编码为 1.2 (3)（认证浏览、图片/视频预览、单项/整本原样保存、Room v2、独立保存前台服务；已在测试 AVD 与临时契约服务上验证）；<strong>正式后端只读接口仍待实现，未修改正式运行库，尚未进行正式后端端到端验证</strong>。服务端不改备份状态机、Worker 复制/校验和用户日志；App 不改原上传任务的含义，只新增一级只读浏览区与本地还原任务。</p>
         </div>
 
         <h3>14.1 已确认口径到设计决定的对应</h3>
@@ -1904,7 +1904,7 @@ Content-Type: video/mp4</code></pre>
       <div><dt>版本</dt><dd>v0.2 在线图库增量设计</dd></div>
       <div><dt>日期</dt><dd>2026-12-21</dd></div>
     </dl>
-    <p class="micro"><strong>版本记录：</strong> v0.1 · 2026-12-19 · 备份基线技术设计评审稿（保留在第 01～13 节；后续备份与客户端能力已实现并分别验证）。<br><strong>v0.2 · 2026-12-21 · 在线图库增量设计：</strong>对应 IB-REQ-001 v1.1。新增第 14 章，确定 LibraryReadService 派生只读视图与资格谓词、规范图集去重、认证分页接口、原文件 Range 流与强 ETag、缩略图派生缓存、App 第五入口和缓存隔离，以及先验证后发布到系统图集的独立保存任务；给出 AC-22～AC-32 的验证追溯和实施切片。本增量尚未编码。</p>
+    <p class="micro"><strong>版本记录：</strong> v0.1 · 2026-12-19 · 备份基线技术设计评审稿（保留在第 01～13 节；后续备份与客户端能力已实现并分别验证）。<br><strong>v0.2 · 2026-12-21 · 在线图库增量设计：</strong>对应 IB-REQ-001 v1.1。新增第 14 章，确定 LibraryReadService 派生只读视图与资格谓词、规范图集去重、认证分页接口、原文件 Range 流与强 ETag、缩略图派生缓存、App 第五入口和缓存隔离，以及先验证后发布到系统图集的独立保存任务；给出 AC-22～AC-32 的验证追溯和实施切片。<br><strong>实施进度（2026-12-21）：</strong>Android App 1.2 (3) 已按本章编码并构建验证包；正式后端只读接口待实现。细节见 phoneApp/docs/VERIFICATION.md 第 10 节。</p>
     <p class="doc-footer__edit">编辑提示：点击页首“编辑报告”直接改内容；点击“下载 HTML 副本”保存修改。文件不依赖外部字体、脚本、图片或网络，可离线阅读，也可用文本编辑器维护源码。</p>
   </footer>
 

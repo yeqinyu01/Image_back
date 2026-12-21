@@ -191,3 +191,39 @@ data class VerificationDto(
 
 @Serializable
 data class StartVerificationResponse(val verificationId: String)
+
+@Serializable
+data class OnlineAlbumDto(
+    val albumId: String,
+    val name: String,
+    val availableCount: Int = 0,
+    val imageCount: Int = 0,
+    val videoCount: Int = 0,
+    val totalBytes: Long = 0,
+    val coverMediaId: String? = null,
+)
+
+@Serializable
+data class OnlineAlbumPageDto(
+    val items: List<OnlineAlbumDto> = emptyList(),
+    val nextCursor: String? = null,
+)
+
+@Serializable
+data class OnlineMediaDto(
+    val mediaId: String,
+    val originalName: String,
+    val mediaKind: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val sha256: String,
+    val dateAdded: Long? = null,
+    val durationMs: Long? = null,
+)
+
+@Serializable
+data class OnlineAlbumMediaPageDto(
+    val album: OnlineAlbumDto,
+    val items: List<OnlineMediaDto> = emptyList(),
+    val nextCursor: String? = null,
+)

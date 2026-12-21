@@ -160,10 +160,84 @@ class ApiClient(
             execute(authed(profile, "$API/api/v1/verifications/$verificationId").get().build()),
         )
 
-    private fun authed(profile: ApiProfile, url: String): Request.Builder =
-        Request.Builder()
-            .url("${profile.baseUrl.trimEnd('/')}$url")
+    suspend fun getOnlineAlbums(
+        profile: ApiProfile,
+        limit: Int = 50,
+        cursor: String? = null,
+    ): OnlineAlbumPageDto {
+        val url = onlineUrl(profile, "albums").newBuilder()
+            .addQueryParameter("limit", limit.toString())
+            .apply { if (!cursor.isNullOrBlank()) addQueryParameter("cursor", cursor) }
+            .build()
+        return decode("读取在线图集", execute(authed(profile, url.toString()).get().build()))
+    }
+
+    suspend fun getOnlineAlbumMedia(
+        profile: ApiProfile,
+        albumId: String,
+        limit: Int = 60,
+        cursor: String? = null,
+    ): OnlineAlbumMediaPageDto {
+        val url = onlineUrl(profile, "albums", albumId, "media").newBuilder()
+            .addQueryParameter("limit", limit.toString())
+            .apply { if (!cursor.isNullOrBlank()) addQueryParameter("cursor", cursor) }
+            .build()
+        return decode("读取在线图集媒体", execute(authed(profile, url.toString()).get().build()))
+    }
+
+    /**
+     * URLs never contain the token. Coil and ExoPlayer use an authenticated
+     * OkHttp client that adds the header to each request, including Range
+     * requests. All path segments are encoded here rather than concatenated.
+     */
+    fun onlineThumbnailUrl(profile: ApiProfile, mediaId: String): String =
+        onlineUrl(profile, "media", mediaId, "thumbnail").toString()
+
+    fun onlineContentUrl(profile: ApiProfile, mediaId: String): String =
+        onlineUrl(profile, "media", mediaId, "content").toString()
+
+    /** Caller owns and must close the response. Used by the resume-capable restore engine. */
+    fun newOnlineContentCall(
+        profile: ApiProfile,
+        mediaId: String,
+        offsetBytes: Long? = null,
+        ifRangeEtag: String? = null,
+    ): Call {
+        val request = Request.Builder()
+            .url(onlineContentUrl(profile, mediaId))
             .header("Authorization", "Bearer ${profile.token}")
+            .header("Accept-Encoding", "identity")
+            .apply {
+                if (offsetBytes != null && offsetBytes > 0) {
+                    header("Range", "bytes=$offsetBytes-")
+                    if (!ifRangeEtag.isNullOrBlank()) header("If-Range", ifRangeEtag)
+                }
+            }
+            .get()
+            .build()
+        return client.newCall(request)
+    }
+
+    /** Consumes an error body and maps the standard envelope to the shared exception type. */
+    fun onlineError(response: Response): ApiException = response.use {
+        errorFrom(it.code, it.body?.string().orEmpty())
+    }
+
+    private fun onlineUrl(profile: ApiProfile, vararg tail: String): okhttp3.HttpUrl {
+        val base = profile.baseUrl.trimEnd('/').toHttpUrlOrNull()
+            ?: throw ApiException("INVALID_INPUT", 0, "服务器地址格式不正确", false)
+        val builder = base.newBuilder()
+        for (segment in listOf("api", "v1", "library") + tail) builder.addPathSegment(segment)
+        return builder.build()
+    }
+
+    private fun authed(profile: ApiProfile, url: String): Request.Builder {
+        val absolute = if (url.startsWith("http://") || url.startsWith("https://")) url
+        else "${profile.baseUrl.trimEnd('/')}$url"
+        return Request.Builder()
+            .url(absolute)
+            .header("Authorization", "Bearer ${profile.token}")
+    }
 
     /**
      * Both waiting for headers and consuming the body happen on Dispatchers.IO.

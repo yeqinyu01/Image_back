@@ -333,7 +333,12 @@ class MediaViewModel(
             refreshServerReadiness()
             reloadAlbumCache(name)
             if (_state.value.serverReady && _state.value.albumItems.isNotEmpty()) {
-                syncStatuses(computeMissing = false)
+                // A newly restored online item has bytes and metadata from the
+                // system gallery but may not have a local fingerprint row yet.
+                // Compute only the missing/changed entries so the saved object
+                // can be confirmed by the server's existing status rules
+                // instead of staying neutral grey until a manual sync.
+                syncStatuses(computeMissing = true)
             }
         }
     }

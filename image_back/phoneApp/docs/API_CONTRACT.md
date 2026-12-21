@@ -361,3 +361,90 @@ Authorization: Bearer <token>
 6. 真实日志成功数只计全绿；有疑惑列原名+可读原因；批量 500 上限。
 7. 补齐 PUT 的失效时间拒绝、完成自动关闭并失效、离线到点续跑、关闭取消。
 8. 复核能撤销副本并写日志；状态接口的 `targets` 可供详情页显示。
+
+## 10. 在线图库只读/原文件契约（IB-REQ-001 v1.1）
+
+> **实现状态：Android App 1.2 (3) 已按本节编码；正式后端目前尚未实现这些路由。** 本轮仅在 Android 37 模拟器用临时契约服务验证 App，不表示 `../backEnd` 已提供在线图库，也不表示已完成正式后端/真机联调。实现后仍须用真实已校验副本、真实后端目录和真实文件验证。
+
+### 10.1 共同约定
+
+- 基址：当前保存的 `ApiProfile.baseUrl` + `/api/v1/library`。所有路由需要 `Authorization: Bearer <clientToken>`，包括缩略图、`HEAD`、`Range` 和错误响应；令牌只在请求头，不放在 URL、查询串或缓存键中。图片/视频客户端禁止跨主机重定向携带令牌。
+- 只读：目录、元数据、缩略图与原文件均只接受 GET（原文件另接受 HEAD）。App 不调用上传、操作或日志写接口来保存本地文件，服务端不得因这些读取改状态、写目标、创建日志或生成备份任务。
+- JSON 字段使用 camelCase；未知字段可忽略；时间用 UTC 毫秒整数。图集/媒体 ID 是不透明且 URL path segment 安全的字符串；App 用 `addPathSegment` 编码，不能把它们当文件路径。
+- 统一错误包络沿用 `{"error":{"code","message","retryable"}}`；认证失败 401 `UNAUTHENTICATED`。本功能语义错误至少包括：
+  - 404 `LIBRARY_ALBUM_UNAVAILABLE`：在线图集已没有可读取的已校验副本；
+  - 404 `LIBRARY_MEDIA_UNAVAILABLE`：该媒体已没有可读取的已校验正式副本；
+  - 404 `THUMBNAIL_UNAVAILABLE`：缩略图不能生成，非致命，不把原文件判不可查看；
+  - 416 `RANGE_NOT_SATISFIABLE`：请求的字节范围无效/不可满足。
+- “可在线查看”的必要条件见需求 B16/设计 14.3：至少一个当前配置、未移除目标上的 `VERIFIED` 正式副本，实际存在、可读、是普通文件且大小等于校验大小。App 无法代服务端检查这些，只展示服务端返回的目录。读取不得自动改副本/颜色/日志。
+- 在线图集不按目标重复媒体；名称仅大小写不同的历史图集归为一个规范 `name`，同一媒体只返回一项。列表和总数只计当前可查看媒体，空的不可查看图集不返回。请求失败不得返回空列表冒充“没有照片”。
+
+### 10.2 `GET /api/v1/library/albums`
+
+查询：`limit`（App 固定 50；服务端限制非零上限）与可选 `cursor`。成功响应：
+
+```json
+{
+  "items": [
+    { "albumId": "opaque-url-safe-id", "name": "Camera",
+      "availableCount": 128, "imageCount": 120, "videoCount": 8,
+      "totalBytes": 785432100, "coverMediaId": "opaque-media-id" }
+  ],
+  "nextCursor": "opaque-cursor-or-null"
+}
+```
+
+- `albumId/name` 非空；`availableCount > 0` 且等于 `imageCount + videoCount`；`totalBytes > 0`；`coverMediaId` 可空。App 对不合法 DTO 返回 `INVALID_RESPONSE`，不信任为可保存对象。
+- 仅分页/返回 data；不能返回备份根目录、目标绝对路径、内部副本路径、未校验条目计数或宿主用户名。封面为可查看媒体缩略图；封面不存在时用 null 由 App 占位。
+- 稳定游标分页；当前页空且无 cursor 才是空图库。非法的分页结果/重复 `albumId` 被 App 视为不兼容响应。
+- App 在根列表请求收到 404 时显示“当前后端尚未提供在线图库接口”；若 404 包络是可恢复的图集业务错误由具体路由约定回传。
+
+### 10.3 `GET /api/v1/library/albums/{albumId}/media`
+
+查询：`limit`（App 固定 60）与可选不透明 `cursor`。`albumId` 为上一响应里的不透明值，作为 path segment 编码。
+
+```json
+{
+  "album": {
+    "albumId": "opaque-url-safe-id", "name": "Camera",
+    "availableCount": 128, "imageCount": 120, "videoCount": 8,
+    "totalBytes": 785432100, "coverMediaId": "opaque-media-id"
+  },
+  "items": [
+    { "mediaId": "opaque-media-id", "originalName": "IMG_001.jpg",
+      "mediaKind": "image", "mimeType": "image/jpeg",
+      "sizeBytes": 55836,
+      "sha256": "64-lowercase-hex-from-verified-record",
+      "dateAdded": 1796100000000, "durationMs": null }
+  ],
+  "nextCursor": null
+}
+```
+
+- `album` 必须存在且 `album.albumId` 等于请求的 `albumId`；字段约束同 10.2。App 用其中的图集名作为“保存整个图集/保存单项”目标系统图集的规范名。
+- 每项必须有稳定非空 `mediaId`、非空 `originalName/mimeType/mediaKind`、`sizeBytes > 0`、64 位小写十六进制 `sha256`。`mediaKind` 仅 App 可识别的 `image`/`video`；缺失/不合法字段为 `INVALID_RESPONSE`。
+- `sha256` 与 `sizeBytes` 是 App 保存时必须对完整下载字节复算校验的期望值，源于服务端已校验记录；不出现在用户可见备份日志里。`dateAdded/durationMs` 是可选显示元数据，可省略或 null，不阻断查看/保存。
+- 只列当前 onlineViewable 媒体，同一媒体仅一项；同一分页内重复 `mediaId` 是协议错误。空 items 表示该页没有更多（在 cursor 契约下可有合理游标）；不得用本地图集内容补足。
+
+### 10.4 `GET /api/v1/library/media/{mediaId}/thumbnail`
+
+- 成功为 200 的小型栅格图，`Content-Type` 为 `image/webp` 或 `image/jpeg`。App 通过认证的 Coil loader 读取，显示图集封面和网格缩略图，失败只显示类型占位，不把原文件隐藏或删除。
+- 来源必须同 10.1 的合格 VERIFIED 正式副本；只能在服务端私有数据目录生成可丢弃、可重建的派生缓存，不进备份目标、不改变原图。缩略图生成失败、格式不支持用非致命错误；不能回退到 staging/未校验内容。
+- App 对缩略图使用单独的有界磁盘缓存（上限 64 MiB，按服务器基址哈希分区），不缓存完整原图。
+
+### 10.5 `GET` / `HEAD /api/v1/library/media/{mediaId}/content`
+
+成功头至少包含：
+
+- `Content-Type`：已校验媒体的类型；`Content-Length`：本次响应体字节数；`Accept-Ranges: bytes`；强 `ETag`；原文件不压缩不转码，`Content-Disposition` 可带按标准编码的原名。
+- 完整响应：200，长度 = 完整 `sizeBytes`。App 请求不带 Range 的预览照常使用 200；`Cache-Control: private, no-store` 或等价禁止原文件持久缓存，且不得返回历史缩略图充当原图。
+- 范围响应：`Range: bytes=offset-` 或合法闭区间。服务端只需支持单段；若满足则 206 带 `Content-Range: bytes start-end/size`，`start` 必须等于请求 offset、`size` 必须等于 `sizeBytes`，终止偏移对 App 的分段/保存续传必须为 `sizeBytes - 1`（剩余全量）。`Content-Length` 必须等于本段字节数。App 的 RestoreEngine 只发出开放区间 `bytes=offset-`；播放器使用自己的标准范围请求。
+- `If-Range` 带上次强 ETag：仍匹配才 206/续传；不匹配按完整 200 返回。App 收到 200 即丢弃旧部分字节从头写；收到不合法范围、起始不符、总数不符或 ETag 不一致会从头重试。空文件/超过声明范围被拒绝；416 在保存 offset>0 时触发清空旧部分并重试。完整下载必须最终复算大小与 `sha256` 等于 10.3。
+- 文件在发响应头前不可读时，服务端可在其他**合格 VERIFIED**副本间重选；不能降级到 staging/未校验或目录外文件。响应开始后源文件变化则中止该响应，不能拼两段内容；所有失败都不得改备份状态/文件/日志。不存在任何可读副本返回 404 `LIBRARY_MEDIA_UNAVAILABLE`，不能返回 200 空体。
+- App 保存的 Range 续传依据实际已写连续字节、存下的 ETag 和最终 SHA；`restore_staging` 内的未完成字节不算离线缓存。视频播放不预读整段，不把完整原件写入磁盘缓存。
+
+### 10.6 App 本地保存与联调检查
+
+- “保存到手机”不是后端接口：App 在 `confirmSave` 前做容量预检，把固定清单写入 Room v2 `restore_tasks/restore_items`，启动独立 `RestoreForegroundService`；下载→校验→系统图集发布完全本地，服务器无需下载/保存端点。保存不新增 `operations`、上传会话或 `backup_logs`，也不自动调用状态写回。
+- 保存成功后 App 仅刷新本地 MediaStore 与既有 `POST /api/v1/media/status` 状态确认；若服务端仅部分目录已校验，该项继续按原规则显示蓝色 `k/n`。用户可重试的是本地失败项，不创建服务器重试操作，除非用户之后在本地图集主动发起原备份重试。
+- App 已编码的契约测试覆盖：Bearer 目录与视频 Range 头、路径/游标编码、无令牌 URL、DTO 严格性、416/404 错误映射、Range 决策、恢复进度和容量预检。正式后端实现前，`/api/v1/library` 的 404 是预期而不是 App 缺陷；后端实现后须按本节、`docs/VERIFICATION.md` 第 10 节和 IB-REQ-001 AC-22～AC-32 完成真实联调。

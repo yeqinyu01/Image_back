@@ -3,7 +3,7 @@
 第三阶段手机端实现，原始依据 `IB-REQ-001 v1.0` 与技术设计说明书 v0.1；此后已落地图集大小写身份合并与逐张上传后立即校验。
 第四阶段已新增真实后端 [backEnd](../backEnd/README.md)，并在 Android 37 模拟器完成 App ↔ 真实后端的联网联调；本目录保留 App 源码、构建产物与手机端文档。
 
-> **设计增量待实现：** 2026-12-21 已将[需求分析报告 v1.1](../document/照片备份需求分析报告.html)与[技术设计说明书 v0.2](../document/照片备份技术设计说明书.html)更新为新增“在线图库”（服务端只读浏览、单项/整本原图保存回系统图集）。该增量**尚未编码、未包含在现有 APK 或下面的已实现功能与 API 契约中**；现有运行实现和验证记录仍对应此前的本地备份基线及已落地增量。
+> **在线图库 App 端已编码，后端只读接口尚待实现（2026-12-21）：** 已按[需求分析报告 v1.1](../document/照片备份需求分析报告.html)与[技术设计说明书 v0.2](../document/照片备份技术设计说明书.html)完成 Android 端第五个入口、在线图集/媒体浏览、认证图片与视频预览、单项/整本图集原样保存到系统图集。APK 升为 **1.2 (3)**。正式后端目前没有 `/api/v1/library` 路由，因此连接现有后端会显示“当前后端尚未提供在线图库接口”；本轮用 API 37 模拟器和仅作验收的临时契约服务验证 App 行为，不能当作正式后端已实现或两端已联调。下面“已实现”中除本节外均是此前已有功能。
 
 - Android：Kotlin 2.2.10、Jetpack Compose、Material 3、minSdk 23、compile/targetSdk 37
 - 本地：Room、DataStore、Android Keystore（AES-256-GCM）
@@ -69,9 +69,22 @@
 - 补齐完成后显示自动失效、最近成功数量/有疑惑数量/时间/提示；补齐由后端执行，App 离线不影响。
 - 复核入口：调用 `POST /media/{id}/verify`，异步轮询最多约 8 秒后刷新当前状态；结果及“复核日志”由后端写入。
 
+### 在线图库（App 端已编码，后端待实现）
+
+- 底部固定五个一级入口：**图集、在线图库、任务、日志、设置**。在线图库只从服务端 DTO 构造内容，不查询 MediaStore 补内容，不要求本地媒体读取权限；本地图集与在线图集返回栈、状态互不覆盖。
+- 在线图集列表显示规范名、可用封面、可查看总项数、图片/视频数、总字节；媒体页三列混合网格，按游标懒加载。只画“在线只读”和加载/不可用状态，不把在线可查看画成本地绿/蓝边框。
+- 在线只读接口：`GET /api/v1/library/albums`、`GET /api/v1/library/albums/{albumId}/media`、`GET thumbnail`、`GET/HEAD content`。全部带现有 Bearer 令牌；不把令牌放入图片/视频 URL。缩略图、原图（含放大预览）和视频使用各自认证通道。
+- 图片可双指缩放；视频用 Media3 ExoPlayer + 认证 OkHttp 数据源按 Range 缓冲播放，不预下载整段。缩略图单独有 64 MiB 上限的按服务器基址分区磁盘缓存；原图加载器全局禁用磁盘缓存，视频客户端无 HTTP 缓存。缓存/未完成原图不写入系统图集。
+- 可点“保存原文件到手机”或“保存整个图集到手机”。确认框显示原名/类型/大小或整本项数、图片/视频构成、总大小及会重新占用空间的说明；保存前按“总字节＋最大单文件临时副本”做容量预检。
+- 保存使用独立本地任务：`restore_tasks` / `restore_items`（Room v2 向前迁移，保留原上传/状态表），不创建服务器 operation 或备份日志。独立 `RestoreForegroundService`（`dataSync`）和“保存到手机”通知渠道（ID 4202），支持后台、通知取消和进程恢复。
+- 下载到 App 私有 staged 原始文件，边写边算 SHA-256；按实际已写长度和 ETag 用 Range/If-Range 续传。只有全部期望字节、大小与 SHA-256 都吻合才交给系统图集发布器；失败/取消清理不可见残片，成功或“已存在”才保留本地文件。
+- Android 10+ 经 MediaStore `IS_PENDING` 行写入完整校验后的原字节，校验最终 DISPLAY_NAME 未被系统改名后转正；Android 6–9 才在保存时申请 `WRITE_EXTERNAL_STORAGE`。不覆盖：同图集同名同内容判为已存在，不重复；同名异内容为冲突失败、保持原文件、不自动改名。
+- 保存到与后续一致的图集名称身份：有匹配本地图集优先复用，视频与图片用同一规范名作桶名，App 本地会归在同一“验收相册”等图集；成功后发出 `savedRevision`，App 合并短时刷新本地图集。新恢复项打开图集时按需补算本地指纹并走原状态接口，只有服务端确认全部启用目录已校验才绿，部分目录成功仍是蓝色 `k/n`，保存本身不写绿、不上传。
+- 未配置、地址不可达、认证失效、接口 404、暂存/未校验、只读/不可写和文件冲突均有独立状态；断网不会显示为“没有照片”，在线页不提供离线完整图库。Android 17+ 缺少本地网络权限时沿用现有授权回调续接读取动作。
+
 ## 界面截图
 
-以下 18 张截图由 Android 37 模拟器真实运行截取（1080×2400，无窗口模式），记录第三阶段功能；其数据来自当时临时本机验收桩，详见[验证记录](docs/VERIFICATION.md)，不属于项目后端。第四阶段连接真实 `../backEnd` 后重新上传 5 项、全部变绿、查看真实日志的截图位于 [backEnd/docs/screenshots](../backEnd/docs/screenshots)（`android37-real-backend-*.png`）。
+以下 18 张截图由 Android 37 模拟器真实运行截取（1080×2400，无窗口模式），记录第三阶段功能；其数据来自当时临时本机验收桩，详见[验证记录](docs/VERIFICATION.md)，不属于项目后端。第四阶段连接真实 `../backEnd` 后重新上传 5 项、全部变绿、查看真实日志的截图位于 [backEnd/docs/screenshots](../backEnd/docs/screenshots)（`android37-real-backend-*.png`）。在线图库的 6 张增量截图从 [docs/screenshots/18-online-gallery-albums.png](docs/screenshots/18-online-gallery-albums.png) 起，数据来自本轮不提交仓库的临时契约服务与模拟器合成测试媒体，不是正式后端截图。
 
 | | |
 |---|---|
@@ -105,10 +118,15 @@ app/src/main/java/com/example/image_back/
 ├── data/settings/          DataStore + Keystore AES-GCM 令牌
 ├── data/media/             MediaStoreSource、FingerprintService、BackupStatusRepository
 ├── data/OperationRepository.kt  意图落库、幂等键、服务端快照合并、重试
-├── transfer/               UploadEngine、UploadForegroundService、PauseRequest
-└── ui/                     Compose 主题、四 Tab、图集/预览/任务/日志/设置
-app/schemas/…/1.json        Room 版本 1 导出 schema
-app/src/test/…              31 个 JVM 单元/协议/进度测试
+├── transfer/               UploadEngine/Service、RestoreEngine/Service、系统图集发布器
+├── data/media/             MediaStore/Fingerprint/Status、认证的在线缩略图与原图加载器
+├── data/remote/            旧 v1 DTO/API + 在线图库只读 DTO、分页、Range 调用
+├── domain/                 本地模型/算法 + Online*/Restore* 模型、图集身份与进度
+├── ui/online/              在线图集列表、媒体页、图片/视频预览、保存确认
+└── ui/                     Compose 主题、五 Tab、图集/预览/任务/日志/设置
+app/schemas/…/1.json         Room 版本 1 导出 schema
+app/schemas/…/2.json         Room 版本 2 导出 schema（新增 restore_tasks/items）
+app/src/test/…              11 个测试类、48 个 JVM 单元/协议/进度/恢复测试
 docs/                       截图、App 侧 API 约定、验证记录
 ```
 
@@ -117,8 +135,10 @@ docs/                       截图、App 侧 API 约定、验证记录
 - `fingerprint_cache`：媒体 ID + `DATE_MODIFIED` + 元数据大小 → SHA-256、实际读取字节数。任何键成员变化即重算。
 - `media_status_cache`：服务器基址 + 图集 + 原名 + 实际大小 + SHA-256 → green/blue/unavailable/unknown、k/n、上次确认时间、缓存时间、冲突、mediaId、逐目录 targets JSON。
 - `pending_operations` / `pending_items`：本地任务状态、目标服务器基址、幂等键、服务端操作 ID/状态/日志 ID、每项上传会话、chunkSize、服务器已确认字节、nextChunk、逐目录进度、可读错误。
+- `restore_tasks` / `restore_items`：只属于本机的在线原文件保存任务；固定清单的期望名、类型、大小、SHA-256，实际接收字节、ETag、暂存条目、目标本地媒体 ID/URI、结果和可读错误。不存令牌或文件字节，不写上传表。
 - 用户日志、副本、校验权威记录都在后端；App 不把日志复制进 Room，不把删除日志当成删文件。
 - 令牌只在 Keystore 加密后的 DataStore 中；Room 和诊断输出不含令牌或原始媒体字节。
+- Room 当前版本为 2；`MIGRATION_1_2` 只新增两张本地恢复表，不修改或删除既有上传、状态缓存、指纹及设置。在线缩略图在 App cache 的 `online_thumbnails/<服务器基址哈希前缀>/`，完整原图不进入该缓存；正在保存的完整临时字节只在 `restore_staging/<taskId>/`，成功/取消/清除后清理。
 
 ### 上传引擎关键行为
 
@@ -150,18 +170,21 @@ cd C:\Apps\DeepSeek\workspace\image_back\phoneApp
 
 2026-12-20 图集合并/逐张校验增量：`testDebugUnitTest + assembleDebug + lintDebug` 再次 `BUILD SUCCESSFUL`，**6 个测试类、31 个 JVM 测试全部通过，lint 0 errors / 11 warnings**；debug 版本升为 `1.1 (2)`，新 APK 同时更新到 [dist/image-back-debug.apk](dist/image-back-debug.apk)。
 
+2026-12-21 在线图库 App 增量：`testDebugUnitTest + assembleDebug + lintDebug` 为 **BUILD SUCCESSFUL，11 个测试套件、48 个 JVM 测试全通过，lint 0 errors / 12 warnings**（均为既有依赖版本提示，不涉及新代码）；debug 版本升为 **1.2 (3)**，APK 已覆盖 [dist/image-back-debug.apk](dist/image-back-debug.apk)。在 Android 37 模拟器覆盖安装后，用一个**临时、未提交的契约服务**实际验证：第五个 Tab、认证缩略图与分页、图片原图预览、视频认证 Range 播放（含 206）、单项保存、整本 3 项保存（2 项新保存、1 项已存在）、系统图集文件 SHA-256 一致、Room 任务完成与本地图集自动出现；详见[验证记录第 10 节](docs/VERIFICATION.md)。**正式后端只读接口尚未实现，故这不是正式后端/真机端到端验收。**
+
 后续在 **realme RMX3888（Android 16）真机**上覆盖安装同一最新 APK，通过 Wi-Fi 局域网连接真实后端：在 69 张图片的相册按数量处理最早的 50 张（50 图片/0 视频/103 MB），最终任务 50/50 已校验、日志成功 50、相册显示已备份 50/未备份 19；手机原始文件与后端正式副本 50/50 SHA-256 一致。详见[验证记录第 8 节](docs/VERIFICATION.md)及[后端真机记录](../backEnd/docs/REAL_DEVICE_VERIFICATION.md)。
 
 尚未执行/不在本阶段：
 
 - **真实后端**已在 `../backEnd` 实现；第三阶段截图/暂停等验收所用临时桩不在仓库。第四阶段真实后端联调已完成 App 数量选择 5 项上传、3 目录全部 3/3 校验、真实日志与 Android 17 权限修复，但其他手机端性能/故障场景仍沿用下方边界。
+- **在线图库**：App 端已按契约编码并通过模拟器临时契约服务验收；正式后端没有 `/api/v1/library` 路由，尚未实现、未在正式后端联调（需下一步后端编码）。实体机 Android 6–9 的旧式保存发布、厂商 MediaStore 差异、整本保存中断/取消/冲突/强杀恢复的界面注入、正式服务缩略图解码和大量媒体性能均未完成真机验收；相关核心策略有 JVM 测试，不把编译或临时契约服务通过写成全部真机通过。
 - **真机与厂商后台策略**：未在实体 Android 13/14/15 设备上验证分类权限全流程、锁屏长时间上传、Android 15 的 `dataSync` 6 小时时限回调、厂商省电回收、视频解码兼容性与万项相册真实性能。模拟器只验证了代码路径和短时行为。
 - 第三阶段只在模拟器用一个 9 MiB 样例视频做 3 分片（4+4+1 MiB）暂停/恢复与 SHA-256 一致性；第四阶段真实后端用同尺寸 9 MiB 视频由真实 App 上传为 3 片成功、三目录逐字节一致，但该轮没有重新做暂停/弱网注入。更大视频、长时间断网/弱网和真实大相册未做性能测量。
-- 未实现 `Navigation Compose` 依赖；单 Activity 用 Compose 状态切四个一级区域与图集详情，返回键/进程重建行为已实现。
-- 未使用 `Paging 3`：MediaStore 元数据在 IO 线程一次查询并按图集分组，Compose 网格仅懒组合可见项；指纹只在同步/确认时按需计算，不阻塞首帧。万项相册真实测量仍需补做，未来可替换为 Paging。
+- 未实现 `Navigation Compose` 依赖；单 Activity 用 Compose 状态切五个一级区域、图集/在线图集详情与预览，返回键/进程重建行为已实现。
+- 未使用 `Paging 3`：MediaStore 元数据在 IO 线程一次查询并按图集分组，Compose 网格仅懒组合可见项；在线目录只按服务端游标懒加载。本地指纹在同步/确认或打开图集发现缺失/变化时按需计算，不阻塞首帧。万项相册真实测量仍需补做。
 - 未配置 release 签名、上架混淆实测、端到端 TLS/证书校验；当前按设计限于局域网 HTTP。
 - 后台补齐只按服务器返回状态显示与轮询，App 不在后台常驻等待补齐；补齐调度是后端职责。
 
 ## App 侧接口约定与联调
 
-[docs/API_CONTRACT.md](docs/API_CONTRACT.md) 是当前 App 已编码的请求/响应形状、字段含义、状态机、幂等/重试与错误码约定。真实后端 [backEnd](../backEnd/README.md) 已按此实现并与 App 完成 Android 37 模拟器联调；如双方调整字段，应同步修改本文件、App 客户端测试与后端测试。
+[docs/API_CONTRACT.md](docs/API_CONTRACT.md) 是当前 App 已编码的请求/响应形状、字段含义、状态机、幂等/重试与错误码约定。第 1–8 节是真实后端 [backEnd](../backEnd/README.md) 已实现并完成 Android 37 模拟器联调的既有 v1；第 10 节是**App 已编码、后端尚待实现**的在线图库只读/原文件契约，不要混同为已上线接口。如双方调整字段，应同步修改本文件、App 客户端测试与后端测试。
