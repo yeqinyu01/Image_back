@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import sharp from 'sharp';
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
 import type { Diagnostic } from './diagnostics.js';
@@ -19,6 +20,11 @@ const THUMBNAIL_VERSION = 'v1';
 const THUMBNAIL_MAX_EDGE = 512;
 const MAX_THUMBNAIL_BYTES = 4 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 80_000_000;
+// HEIC decoding materializes full RGBA pixels in a worker. Keep that path
+// below 50 megapixels (e.g. 48 MP phone sensors fit) to bound transient RAM.
+const MAX_HEIC_PIXELS = 50_000_000;
+const MAX_HEIC_INPUT_BYTES = 64 * 1024 * 1024;
+const HEIC_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs']);
 const NEGATIVE_TTL_MS = 30_000;
 const MAX_NEGATIVE_ENTRIES = 256;
 const DEFAULT_CACHE_BYTES = 256 * 1024 * 1024;
@@ -36,6 +42,31 @@ interface RenderedThumbnail {
   body: Buffer;
   /** Releases the image read stream or deletes the private video work snapshot. */
   disposeInput: () => void | Promise<void>;
+}
+
+interface HeicDecodeOutput {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
+
+function codedThumbnailError(code: string, message: string): NodeJS.ErrnoException {
+  const error: NodeJS.ErrnoException = new Error(message);
+  error.code = code;
+  return error;
+}
+
+/** Actual HEIF brands in an ISO-BMFF ftyp box; file extensions are not trusted. */
+function isHeicHeader(header: Buffer): boolean {
+  if (header.length < 16 || header.toString('ascii', 4, 8) !== 'ftyp') return false;
+  const declaredSize = header.readUInt32BE(0);
+  if (declaredSize < 16) return false;
+  const boxEnd = Math.min(header.length, declaredSize);
+  for (let offset = 8; offset + 4 <= boxEnd; offset += 4) {
+    // Bytes 12..15 are the minor version, not a brand identifier.
+    if (offset !== 12 && HEIC_BRANDS.has(header.toString('ascii', offset, offset + 4))) return true;
+  }
+  return false;
 }
 
 function envInteger(name: string, fallback: number, min: number, max: number): number {
@@ -277,6 +308,18 @@ export class LibraryThumbnailer {
   }
 
   private async renderImage(source: LibraryOpenedSource): Promise<RenderedThumbnail> {
+    // libvips' prebuilt Windows build recognizes the HEIF container but does
+    // not include an HEVC decoder. Phone HEICs (and some uploads named .png
+    // whose actual bytes are HEIC) therefore need the separate libheif/WASM
+    // path below. Decide from the verified file's bytes, never its extension
+    // or client-supplied MIME type.
+    const header = Buffer.allocUnsafe(64);
+    const { bytesRead } = await source.file.handle.read(header, 0, header.length, 0);
+    if (isHeicHeader(header.subarray(0, bytesRead))) return this.renderHeic(source);
+    return this.renderSharpImage(source);
+  }
+
+  private async renderSharpImage(source: LibraryOpenedSource): Promise<RenderedThumbnail> {
     // Decode from a stream on the already-open, verified handle. Do not let
     // libvips reopen the user-visible path: that could point elsewhere after
     // the eligibility check. Sharp's stream form is an input-less pipeline fed
@@ -323,6 +366,146 @@ export class LibraryThumbnailer {
       input.destroy();
       throw error;
     }
+  }
+
+  /**
+   * Decode an HEVC-compressed HEIF on a worker, then resize the RGBA pixels
+   * through Sharp. The copy comes from the already-verified file handle; no
+   * decoder receives a user-visible path. The parent identity re-check in
+   * generate() still covers the source while the worker is running.
+   */
+  private async renderHeic(source: LibraryOpenedSource): Promise<RenderedThumbnail> {
+    const size = Number(source.file.identity.size);
+    if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_HEIC_INPUT_BYTES) {
+      throw codedThumbnailError('HEIC_SIZE_LIMIT', 'HEIC source is empty or exceeds the thumbnail input limit');
+    }
+    const input = Buffer.allocUnsafe(size);
+    let position = 0;
+    while (position < size) {
+      const { bytesRead } = await source.file.handle.read(input, position, size - position, position);
+      if (bytesRead <= 0) {
+        throw codedThumbnailError('HEIC_SOURCE_CHANGED', 'verified source ended while preparing HEIC decode');
+      }
+      position += bytesRead;
+    }
+    let metadata;
+    try {
+      metadata = await sharp(input, {
+        failOn: 'error',
+        limitInputPixels: MAX_INPUT_PIXELS,
+      }).metadata();
+    } catch {
+      throw codedThumbnailError('HEIC_METADATA_FAILED', 'could not read HEIC image metadata');
+    }
+    if (
+      metadata.compression !== 'hevc' ||
+      !metadata.width ||
+      !metadata.height ||
+      metadata.width * metadata.height > MAX_HEIC_PIXELS
+    ) {
+      throw codedThumbnailError('HEIC_FORMAT_UNSUPPORTED', 'HEIC metadata is unsupported or too large');
+    }
+    const decoded = await this.decodeHeicInWorker(input);
+    if (
+      decoded.width <= 0 ||
+      decoded.height <= 0 ||
+      decoded.width * decoded.height > MAX_HEIC_PIXELS ||
+      decoded.data.byteLength !== decoded.width * decoded.height * 4
+    ) {
+      throw codedThumbnailError('HEIC_PIXEL_LIMIT', 'HEIC decoded pixels are malformed or too large');
+    }
+    const raw = Buffer.from(decoded.data.buffer, decoded.data.byteOffset, decoded.data.byteLength);
+    let body: Buffer;
+    try {
+      body = await sharp(raw, {
+        raw: { width: decoded.width, height: decoded.height, channels: 4 },
+        limitInputPixels: MAX_INPUT_PIXELS,
+      })
+        .resize({
+          width: THUMBNAIL_MAX_EDGE,
+          height: THUMBNAIL_MAX_EDGE,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .webp({ quality: 76, effort: 4 })
+        .timeout({ seconds: Math.ceil(this.timeoutMs / 1000) })
+        .toBuffer();
+    } catch {
+      throw codedThumbnailError('HEIC_RESIZE_FAILED', 'could not resize decoded HEIC pixels');
+    }
+    return { body, disposeInput: () => undefined };
+  }
+
+  private async decodeHeicInWorker(input: Buffer): Promise<HeicDecodeOutput> {
+    // Build output is JavaScript, while Vitest/tsx execute the source .ts
+    // directly. Node 24 can run this small erasable-TypeScript worker entry.
+    const workerUrl = new URL(
+      import.meta.url.endsWith('.ts') ? './heic-worker.ts' : './heic-worker.js',
+      import.meta.url,
+    );
+    return await new Promise<HeicDecodeOutput>((resolve, reject) => {
+      let settled = false;
+      let worker: Worker | undefined;
+      let timer: NodeJS.Timeout | undefined;
+      const finish = (error?: Error, decoded?: HeicDecodeOutput): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (worker) void worker.terminate().catch(() => undefined);
+        if (error) reject(error);
+        else resolve(decoded!);
+      };
+      try {
+        // Transfer a dedicated allocation; small pooled Buffers are copied
+        // instead so unrelated Buffer pool memory is never detached.
+        const dedicated = input.byteOffset === 0 && input.byteLength === input.buffer.byteLength;
+        worker = new Worker(workerUrl, {
+          workerData: { imageBackHeicWorker: true, buffer: input },
+          transferList: dedicated ? [input.buffer as ArrayBuffer] : [],
+        });
+      } catch {
+        finish(codedThumbnailError('HEIC_WORKER_START_FAILED', 'could not start HEIC thumbnail worker'));
+        return;
+      }
+      timer = setTimeout(() => {
+        finish(codedThumbnailError('HEIC_TIMEOUT', 'HEIC thumbnail timed out'));
+      }, this.timeoutMs);
+      timer.unref?.();
+      worker.once('message', (message: unknown) => {
+        if (!message || typeof message !== 'object' || !('ok' in message)) {
+          finish(codedThumbnailError('HEIC_WORKER_INVALID', 'HEIC worker returned an invalid response'));
+          return;
+        }
+        const response = message as {
+          ok: unknown;
+          width?: unknown;
+          height?: unknown;
+          data?: unknown;
+        };
+        if (
+          response.ok === true &&
+          typeof response.width === 'number' &&
+          typeof response.height === 'number' &&
+          response.data instanceof Uint8ClampedArray
+        ) {
+          finish(undefined, {
+            width: response.width,
+            height: response.height,
+            data: response.data,
+          });
+        } else {
+          finish(codedThumbnailError('HEIC_DECODE_FAILED', 'could not decode HEVC HEIF image'));
+        }
+      });
+      worker.once('error', () => {
+        finish(codedThumbnailError('HEIC_WORKER_FAILED', 'HEIC thumbnail worker failed'));
+      });
+      worker.once('exit', () => {
+        if (!settled) {
+          finish(codedThumbnailError('HEIC_WORKER_EXITED', 'HEIC thumbnail worker exited without a result'));
+        }
+      });
+    });
   }
 
   private ffmpegPath(): string | null {

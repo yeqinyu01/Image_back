@@ -976,4 +976,76 @@ describe('authenticated read-only online library', () => {
       await env.dispose();
     }
   });
+
+  it('derives real thumbnails from HEVC HEIF photos regardless of misleading extension and MIME', async () => {
+    const env = await TestEnv.create();
+    try {
+      await env.addTarget('Phone Archive');
+      const heic = await readFile(join(FIXTURE_DIR, 'example-heic.heic'));
+      // libheif's example is a real HEVC-compressed HEIF. It starts with the
+      // generic mif1 major brand and another HEIC brand in its compatible list.
+      expect(heic.subarray(4, 8).toString('ascii')).toBe('ftyp');
+      expect(heic.subarray(8, 12).toString('ascii')).toBe('mif1');
+      expect(heic.includes(Buffer.from('heic'))).toBe(true);
+      await uploadReady(
+        env,
+        [
+          { originalName: 'comment_camera_export.png', mimeType: 'image/png', data: heic },
+          { originalName: 'IMG_real_camera.heic', mimeType: 'image/heic', data: heic },
+        ],
+        'comment',
+      );
+      const dbBefore = dbFingerprint(env);
+      const treeBefore = await treeDigest(env.targetsRoot);
+      const album = expectStatus(
+        await env.client('GET', '/api/v1/library/albums?limit=50'),
+        200,
+      ).items[0];
+      const media = expectStatus(
+        await env.client('GET', `/api/v1/library/albums/${album.albumId}/media`),
+        200,
+      ).items as Array<{ mediaId: string; originalName: string; mimeType: string }>;
+      expect(media.map((item) => [item.originalName, item.mimeType])).toEqual([
+        ['IMG_real_camera.heic', 'image/heic'],
+        ['comment_camera_export.png', 'image/png'],
+      ]);
+      for (const item of media) {
+        const thumbnail = await env.client(
+          'GET',
+          `/api/v1/library/media/${item.mediaId}/thumbnail`,
+        );
+        expect(thumbnail.statusCode, item.originalName).toBe(200);
+        expect(thumbnail.headers['content-type']).toBe('image/webp');
+        expect(thumbnail.rawPayload.subarray(0, 4).toString('ascii')).toBe('RIFF');
+        expect(thumbnail.rawPayload.subarray(8, 12).toString('ascii')).toBe('WEBP');
+        const metadata = await sharp(thumbnail.rawPayload).metadata();
+        expect(metadata.width).toBe(512);
+        expect(metadata.height).toBe(342);
+        expect(metadata.hasAlpha).toBe(false);
+      }
+      // The worker decodes the verified bytes, not the extension: both media
+      // get a cache entry and no video/HEIC temporary snapshot is retained.
+      expect(await readdir(join(env.dataDir, 'derived', 'thumbnails'))).toHaveLength(2);
+      const workEntries = await readdir(join(env.dataDir, 'derived', 'thumbnail-work')).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return [] as string[];
+          throw error;
+        },
+      );
+      expect(workEntries).toEqual([]);
+      expect(dbFingerprint(env)).toEqual(dbBefore);
+      expect(await treeDigest(env.targetsRoot)).toEqual(treeBefore);
+      // The original HEIF bytes remain available unchanged for direct view/save.
+      for (const item of media) {
+        const original = await env.client(
+          'GET',
+          `/api/v1/library/media/${item.mediaId}/content`,
+        );
+        expect(original.statusCode, item.originalName).toBe(200);
+        expect(original.rawPayload).toEqual(heic);
+      }
+    } finally {
+      await env.dispose();
+    }
+  });
 });

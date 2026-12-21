@@ -96,8 +96,12 @@ interface OperationDao {
 @Dao
 interface RestoreDao {
     @Transaction
-    @Query("SELECT * FROM restore_tasks ORDER BY createdAtMs DESC LIMIT 1")
-    fun observeLatest(): Flow<RestoreTaskWithItems?>
+    @Query("SELECT * FROM restore_tasks WHERE state IN ('RUNNING', 'PAUSED_SYSTEM') ORDER BY createdAtMs DESC LIMIT 1")
+    fun observeActive(): Flow<RestoreTaskWithItems?>
+
+    @Transaction
+    @Query("SELECT * FROM restore_tasks WHERE state NOT IN ('RUNNING', 'PAUSED_SYSTEM') ORDER BY updatedAtMs DESC")
+    fun observeFinished(): Flow<List<RestoreTaskWithItems>>
 
     @Transaction
     @Query("SELECT * FROM restore_tasks WHERE localId = :taskId LIMIT 1")

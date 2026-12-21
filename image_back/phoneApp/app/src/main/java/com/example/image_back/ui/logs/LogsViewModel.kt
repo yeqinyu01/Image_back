@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.image_back.AppContainer
+import com.example.image_back.data.local.RestoreTaskWithItems
 import com.example.image_back.data.remote.ApiException
 import com.example.image_back.data.remote.LogDto
 import com.example.image_back.data.remote.userMessage
@@ -21,7 +22,8 @@ import kotlinx.coroutines.launch
 
 data class LogsUiState(
     val serverReady: Boolean = false,
-    val logs: List<LogDto> = emptyList(),
+    val serverLogs: List<LogDto> = emptyList(),
+    val finishedSaves: List<RestoreTaskWithItems> = emptyList(),
     val nextCursor: String? = null,
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
@@ -30,7 +32,10 @@ data class LogsUiState(
     val selectionMode: Boolean = false,
     val selectedIds: Set<String> = emptySet(),
     val deleting: Boolean = false,
-)
+) {
+    /** Server backup logs and terminal phone saves share one newest-first list. */
+    val logs: List<LogEntry> get() = mergeLogEntries(serverLogs, finishedSaves)
+}
 
 class LogsViewModel(private val container: AppContainer) : ViewModel() {
     private val api = container.api
@@ -45,6 +50,17 @@ class LogsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.settingsRevision.collectLatest { reloadForSettings() }
         }
+        viewModelScope.launch {
+            container.database.restoreDao().observeFinished().collect { finished ->
+                _state.update { current ->
+                    val keys = mergeLogEntries(current.serverLogs, finished).map { it.id }.toSet()
+                    current.copy(
+                        finishedSaves = finished,
+                        selectedIds = current.selectedIds.intersect(keys),
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun reloadForSettings() {
@@ -55,8 +71,19 @@ class LogsViewModel(private val container: AppContainer) : ViewModel() {
             null
         }
         _state.update {
-            if (profile == null) LogsUiState(serverReady = false)
-            else it.copy(serverReady = true, logs = emptyList(), nextCursor = null, hasLoaded = false, error = null)
+            if (profile == null) {
+                LogsUiState(serverReady = false, finishedSaves = it.finishedSaves)
+            } else {
+                it.copy(
+                    serverReady = true,
+                    serverLogs = emptyList(),
+                    nextCursor = null,
+                    hasLoaded = false,
+                    error = null,
+                    selectionMode = false,
+                    selectedIds = emptySet(),
+                )
+            }
         }
         if (profile != null && _state.value.hasLoaded.not()) {
             // Do not fetch until the Logs tab becomes visible.
@@ -104,13 +131,15 @@ class LogsViewModel(private val container: AppContainer) : ViewModel() {
             try {
                 val page = api.getLogs(profile, PAGE_SIZE, null)
                 _state.update { s ->
+                    val keys = (page.logs.map { serverLogKey(it.id) } +
+                        s.finishedSaves.map { saveLogKey(it.task.localId) }).toSet()
                     s.copy(
-                        logs = page.logs.distinctBy { it.id },
+                        serverLogs = page.logs.distinctBy { it.id },
                         nextCursor = page.nextCursor,
                         loading = false,
                         hasLoaded = true,
                         error = null,
-                        selectedIds = s.selectedIds.intersect(page.logs.map { it.id }.toSet()),
+                        selectedIds = s.selectedIds.intersect(keys),
                     )
                 }
             } catch (e: CancellationException) {
@@ -137,7 +166,7 @@ class LogsViewModel(private val container: AppContainer) : ViewModel() {
                 val page = api.getLogs(profile, PAGE_SIZE, cursor)
                 _state.update { cur ->
                     cur.copy(
-                        logs = (cur.logs + page.logs).distinctBy { it.id },
+                        serverLogs = (cur.serverLogs + page.logs).distinctBy { it.id },
                         nextCursor = page.nextCursor,
                         loadingMore = false,
                     )
@@ -175,8 +204,32 @@ class LogsViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(selectedIds = s.logs.map { log -> log.id }.toSet()) }
     }
 
-    fun deleteOne(id: String) {
+    fun deleteOne(key: String) {
         if (_state.value.deleting) return
+        val taskId = saveTaskIdFromKey(key)
+        if (taskId != null) {
+            viewModelScope.launch {
+                _state.update { it.copy(deleting = true) }
+                try {
+                    container.restoreEngine.dismissTask(taskId)
+                    _state.update { s ->
+                        s.copy(
+                            deleting = false,
+                            finishedSaves = s.finishedSaves.filterNot { it.task.localId == taskId },
+                            selectedIds = s.selectedIds - key,
+                        )
+                    }
+                    _messages.tryEmit("保存日志已删除；手机里的文件和其他日志未改变")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _state.update { it.copy(deleting = false) }
+                    _messages.tryEmit(e.userMessage())
+                }
+            }
+            return
+        }
+        val id = serverLogIdFromKey(key) ?: return
         viewModelScope.launch {
             val profile = try {
                 settings.currentProfile()
@@ -193,8 +246,8 @@ class LogsViewModel(private val container: AppContainer) : ViewModel() {
                 _state.update { s ->
                     s.copy(
                         deleting = false,
-                        logs = s.logs.filterNot { it.id == id },
-                        selectedIds = s.selectedIds - id,
+                        serverLogs = s.serverLogs.filterNot { it.id == id },
+                        selectedIds = s.selectedIds - key,
                     )
                 }
                 _messages.tryEmit("日志已删除；备份文件和备份状态未改变")
@@ -212,39 +265,80 @@ class LogsViewModel(private val container: AppContainer) : ViewModel() {
         if (s.deleting || s.selectedIds.isEmpty()) return
         val ids = s.logs.map { it.id }.filter { it in s.selectedIds }
             .ifEmpty { s.selectedIds.toList() }
+        val taskIds = ids.mapNotNull { saveTaskIdFromKey(it) }
+        val serverIds = ids.mapNotNull { serverLogIdFromKey(it) }
         viewModelScope.launch {
             val profile = try {
                 settings.currentProfile()
             } catch (_: Exception) {
                 null
-            } ?: return@launch
-            _state.update { it.copy(deleting = true) }
-            val removed = HashSet<String>()
-            var failed: Throwable? = null
-            try {
-                for (batch in ids.chunked(BATCH_SIZE)) {
-                    val result = api.deleteLogsBatch(profile, batch)
-                    removed += result.deletedIds
-                    removed += result.notFoundIds
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failed = e
             }
+            _state.update { it.copy(deleting = true) }
+            val removedKeys = HashSet<String>()
+            val removedServerIds = HashSet<String>()
+            var failed: Throwable? = null
+            for (taskId in taskIds) {
+                try {
+                    container.restoreEngine.dismissTask(taskId)
+                    removedKeys += saveLogKey(taskId)
+                    _state.update { cur ->
+                        cur.copy(
+                            finishedSaves = cur.finishedSaves.filterNot { it.task.localId == taskId },
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed = e
+                    break
+                }
+            }
+            if (failed == null && serverIds.isNotEmpty()) {
+                if (profile == null) {
+                    failed = ApiException("UNAUTHENTICATED", 401, "请先保存服务器地址和访问令牌", false)
+                } else {
+                    try {
+                        for (batch in serverIds.chunked(BATCH_SIZE)) {
+                            val result = api.deleteLogsBatch(profile, batch)
+                            removedServerIds += result.deletedIds
+                            removedServerIds += result.notFoundIds
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failed = e
+                    }
+                }
+            }
+            removedKeys += removedServerIds.map { serverLogKey(it) }
             _state.update { cur ->
                 cur.copy(
                     deleting = false,
-                    logs = cur.logs.filterNot { it.id in removed },
-                    selectedIds = cur.selectedIds - removed,
+                    serverLogs = cur.serverLogs.filterNot { it.id in removedServerIds },
+                    selectedIds = cur.selectedIds - removedKeys,
                     selectionMode = if (failed == null) false else cur.selectionMode,
                 )
             }
             if (failed != null) {
-                _messages.tryEmit("已删除 ${removed.size} 条；其余未完成：${failed.userMessage()}")
+                _messages.tryEmit("已删除 ${removedKeys.size} 条；其余未完成：${failed.userMessage()}")
                 refresh()
             } else {
-                _messages.tryEmit("已删除 ${removed.size} 条日志；备份文件和备份状态未改变")
+                _messages.tryEmit("已删除 ${removedKeys.size} 条日志；文件和备份状态未改变")
+            }
+        }
+    }
+
+    fun retrySave(taskId: String) {
+        if (_state.value.deleting) return
+        viewModelScope.launch {
+            try {
+                container.restoreEngine.retryFailed(taskId)
+                container.startRestores()
+                _messages.tryEmit("已重试未完成的保存项，可在“在线图库”查看进度")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.tryEmit(e.userMessage())
             }
         }
     }

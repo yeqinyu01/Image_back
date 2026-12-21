@@ -2,7 +2,7 @@
 
 这是 `phoneApp` 已编码 v1 接口的**真实后端实现**：Node.js 24、TypeScript、Fastify、Node 内置 SQLite（WAL）、本机文件系统。它不是验收桩，也不在仓库里依赖任何模拟后端。
 
-> **在线图库后端已实现并完成真实联调（2026-12-21）：** 正式后端已按 [App 侧契约第 10 节](../phoneApp/docs/API_CONTRACT.md)提供 `/api/v1/library` 图集/媒体目录、认证缩略图、原文件 GET/HEAD、强 ETag、Range/If-Range 与可重试错误。只读视图从现有 `albums/media/replicas/backup_targets` 与实时可读的 VERIFIED 正式副本派生，不新增数据库表、不改备份状态机。最终 Android App 1.3 (4) 已与隔离数据目录的真实正式后端在 Android 37 模拟器完成浏览、真实缩略图、视频 Range、单项/整本原样保存和恢复后重新确认；未做实体手机验收。实现与验证详见[验证记录第 9 节](docs/VERIFICATION.md)。
+> **在线图库后端已实现并完成真实联调（2026-12-21）：** 正式后端已按 [App 侧契约第 10 节](../phoneApp/docs/API_CONTRACT.md)提供 `/api/v1/library` 图集/媒体目录、认证缩略图、原文件 GET/HEAD、强 ETag、Range/If-Range 与可重试错误。只读视图从现有 `albums/media/replicas/backup_targets` 与实时可读的 VERIFIED 正式副本派生，不新增数据库表、不改备份状态机。1.3 (4) 已在 Android 37 模拟器连接隔离数据目录的真实后端完成浏览/保存主链路；随后在 realme RMX3888 真机反馈中定位并修复了 HEVC 编码 HEIF/HEIC（包括扩展名为 `.png` 的 comment 图片）缩略图失败，最终 debug APK 为 **1.4 (5)**。实现与验证详见[验证记录第 9、10 节](docs/VERIFICATION.md)。
 
 核心链路为：
 
@@ -71,14 +71,14 @@ npm start -- --data-dir D:\ImageBackData --host 192.168.1.20 --port 8787
 | `scripts/live-api-smoke.mjs` | 可重复的真实 TCP/HTTP 联调脚本：真实分片上传、复制、校验、复核、日志 |
 | `scripts/admin-ui-smoke.mjs` | 可选的真实浏览器管理页冒烟（使用本机 Chrome/Edge + `playwright-core`，无浏览器下载） |
 | `scripts/reset-admin.mjs` | 本机管理员口令遗忘重置工具 |
-| `test/` | 39 个 Vitest 自动化用例（真实 SQLite、真实临时目标目录、真实字节；含在线图库 10 项） |
+| `test/` | 40 个 Vitest 自动化用例（真实 SQLite、真实临时目标目录、真实字节；含在线图库 11 项） |
 | `docs/VERIFICATION.md` | 本阶段验证记录、修复和边界 |
-| `docs/REAL_DEVICE_VERIFICATION.md` | 后续 realme RMX3888 真机 50 张照片实测、逐字节核验与 staging 清理回归修复 |
+| `docs/REAL_DEVICE_VERIFICATION.md` | realme RMX3888 真机记录：50 张照片实测、staging 清理修复、在线 HEIC 缩略图与保存日志修复 |
 | `docs/OPERATIONS.md` | 部署、运维、故障排查、重置与升级 |
 | `docs/ADMIN_API.md` | 管理员 HTTP 接口与错误约定 |
 | `docs/screenshots/` | 真实浏览器管理页截图 |
 
-后端新增依赖 `sharp 0.35.6`（图片 WebP 缩略图，按 EXIF 自动摆正、不放大、默认剥离元数据）和 `@ffmpeg-installer/ffmpeg 1.1.0`（npm 分平台捆绑 FFmpeg 可执行文件，抽取早期视频帧为 JPEG）；两包都有平台二进制，`npm install` 后在 `backEnd/node_modules` 内自包含。
+后端新增依赖 `sharp 0.35.6`（图片 WebP 缩略图，按 EXIF 自动摆正、不放大、默认剥离元数据）、`@ffmpeg-installer/ffmpeg 1.1.0`（npm 分平台捆绑 FFmpeg 可执行文件，抽取早期视频帧为 JPEG）和 `heic-decode 2.1.0`（ISC，内部 `libheif-js` 为 LGPL-3.0 的 libheif WASM；补足 Sharp 预构建在 Windows 上缺失的 HEVC HEIF 解码）；`npm install` 后在 `backEnd/node_modules` 内自包含，不需要另装系统解码器。
 
 ## 3. 数据与目录
 
@@ -165,7 +165,7 @@ backEnd/
 - 在线图集按 `albums.album_key` 归并，名称只返回持久化的规范拼写；每个媒体只返回一次，计数只来自当前实际可读的 VERIFIED 正式副本。封面取最新可查看图片，没有图片时取最新可查看视频。图集按稳定规范键排序；媒体按 `media.created_at`（服务端登记时间）倒序、ID 倒序稳定排序；`dateAdded` 返回该登记时间，`durationMs` 暂为 `null`，不伪造拍摄时长。分页是 keyset 不透明游标，包含图集/媒体边界且绑定图集；删除边界项后旧游标仍不重不漏，非法/错类型游标为 `422 INVALID_INPUT`，`limit` 为 1～100。`albumId` 是规范键的 SHA-256 派生不透明 URL-safe ID；`mediaId` 是已有随机 UUID，都不含文件路径。
 - 原文件完整 `GET` 为 200；`Range` 支持 `bytes=start-end`、`bytes=start-`、`bytes=-suffix`（单段）。满足时 206、`Content-Range: bytes start-end/size`、准确 `Content-Length`；起始超出大小、反向、多段、后缀 0 等字节范围错误返回 416 `RANGE_NOT_SATISFIABLE` 和 `Content-Range: bytes */size`；未知 range unit 按 HTTP 规范忽略并回完整 200。`If-Range` 只对强 ETag `"<sha256>-<size>"` 精确匹配时继续范围，不匹配回完整 200。`HEAD` 返回与 GET 相同的长度/ETag/范围状态头但无响应体。原件头含 `Accept-Ranges: bytes`、`Cache-Control: private, no-store`、准确 MIME、`X-Content-Type-Options: nosniff`、`Content-Disposition` 原名（ASCII 回退 + RFC 5987）；不压缩、不转码。
 - 响应使用已经打开且校验过的文件句柄流式发送，带 backpressure、64 KiB 高水位和 64 KiB 暂扣尾部。最后一个块在 `flush` 通过“实际字节数、前后身份/大小/时间、完整响应 SHA-256”检查前不交出；任一失败会中止 HTTP 连接，客户端收到的字节数小于已声明的 `Content-Length`，不会把已篡改内容当作完整 200/206。完整响应在流式发送时顺带复算整文件 SHA-256；部分 Range 只做身份/长度检查（不为此重读整文件）。响应开始后不改选其他副本；读取异常只写不含路径/令牌的诊断事件 `library.content_stream_aborted`。源文件在打开前消失或大小不符可尝试同一媒体的下一个合格 VERIFIED 候选；任何分支都不调用 staging 或未校验文件。
-- 缩略图仅从同一已打开、已校验的正式文件句柄派生：图片用 Sharp/libvips 从该句柄读流解码，按 EXIF 摆正、长边最多 512 px、不放大、输出无元数据 WebP。视频先把该句柄的原始字节流式复制到 `<dataDir>/derived/thumbnail-work/` 下的随机私有临时快照，关闭后把这份**可寻址**快照交给受控 FFmpeg 子进程并输出早期一帧 JPEG；成功后/失败/超时都立即删除快照，启动时清理超过 `max(2×timeout, 60s)` 的崩溃遗留。该临时快照不是缓存、不作为任何在线来源、不进目标/数据库，生命周期只覆盖本次派生；生成并发有界（默认2），因此临时磁盘/IO 上界约为并发数×单个视频大小。这样既不必按用户路径重开文件，也支持普通手机把 `moov` 索引放在文件尾部的非 faststart MP4/MOV。FFmpeg 参数固定、`spawn` 不经 shell、协议白名单仅 `file`，设置 64 KiB stderr/4 MiB 输出/15 s 超时上限；生成完成后再核对原句柄身份。Sharp 的输入流由“无输入的 pipeline”接收后 pipe。
+- 缩略图仅从同一已打开、已校验的正式文件句柄派生：普通图片用 Sharp/libvips 从该句柄读流解码，按 EXIF 摆正、长边最多 512 px、不放大、输出无元数据 WebP。实际文件头 `ftyp` 的 HEIC/HEIF 品牌（包括评论图片里名为 `.png`、声明 `image/png` 但内容是 HEIC 的情况）改走 `heic-decode` 的 HEVC 解码：从同一已校验句柄读取字节，Sharp 先只读容器元数据并检查压缩/像素上限，再由每次一用的 Node Worker 调 libheif-js/WASM 解出 RGBA，回到主进程仍用 Sharp 限到 512 px 无元数据 WebP。Worker 隔离了该包以同步 CPU 为主的工作，避免阻塞 HTTP 事件循环；每次成功/失败/超时都终止 Worker 释放 WASM 内存。HEIC 输入最多 64 MiB、50 MP；Worker 超时沿用缩略图超时。解码不按用户路径重开文件、不在派生目录留下 HEIC 临时快照；主线程在完成后仍用原句柄 fstat 复核身份。libvips 能直接处理的 JPEG/PNG/WebP/AVIF 等继续走 Sharp 流式路径。视频先把该句柄的原始字节流式复制到 `<dataDir>/derived/thumbnail-work/` 下的随机私有临时快照，关闭后把这份**可寻址**快照交给受控 FFmpeg 子进程并输出早期一帧 JPEG；成功后/失败/超时都立即删除快照，启动时清理超过 `max(2×timeout, 60s)` 的崩溃遗留。该临时快照不是缓存、不作为任何在线来源、不进目标/数据库，生命周期只覆盖本次派生；生成并发有界（默认2），因此临时磁盘/IO 上界约为并发数×单个视频大小。这样既不必按用户路径重开文件，也支持普通手机把 `moov` 索引放在文件尾部的非 faststart MP4/MOV。FFmpeg 参数固定、`spawn` 不经 shell、协议白名单仅 `file`，设置 64 KiB stderr/4 MiB 输出/15 s 超时上限；生成完成后再核对原句柄身份。Sharp 的输入流由“无输入的 pipeline”接收后 pipe。
 - 缩略图缓存位于 `<dataDir>/derived/thumbnails/`，不进入任何备份目标、图集目录或数据库。键含 `mediaId + 媒体 SHA-256 + sizeBytes + mediaKind + 缩略图版本 + 512 规格`，文件名是 SHA-256；先写同目录随机临时文件再原子 rename。默认总容量 256 MiB，超限按 mtime LRU 淘汰到 90%，进程内首个生成前测量现有目录；只影响派生缓存，清空目录可重建。生成并发默认 2、缓存读取并发默认 8，均有最多 64 个等待者及超时；同键 in-flight 合并、失败负缓存 30 秒（最多 256 项）。图片/视频解码失败只返回 `404 THUMBNAIL_UNAVAILABLE`，不会隐藏目录项、改变副本或让原件 GET 失败；缩略图端点仍先检查当前可读性，不使用旧缓存冒充仍可看。
 
 ## 5. API 概览
@@ -224,7 +224,7 @@ Android App 的完整契约是 [phoneApp/docs/API_CONTRACT.md](../phoneApp/docs/
 ```powershell
 npm run typecheck    # 含 src + test 严格 TypeScript 类型检查
 npm run build        # tsc → dist
-npm test             # 39 个 Vitest 集成用例（截至 2026-12-21 在线图库增量）
+npm test             # 40 个 Vitest 集成用例（截至 2026-12-21 HEIC 缩略图增量）
 npm run verify       # 上述类型检查 + 构建 + 测试
 ```
 
@@ -242,10 +242,10 @@ node scripts/live-api-smoke.mjs
 
 ## 8. 已知边界与实现取舍
 
-- **真实后端已完成并真机口径兼容**，但本阶段真实联网验收在 Windows + Android 37 模拟器上完成；之前那台 realme Android 16 真机没有重新连线做第四阶段实测，因此真机后台上传/厂商回收策略仍沿用第三阶段的验收边界。在线图库最终联调也只做了 Android 37 模拟器 + 隔离临时数据/目标的真实正式后端，未做实体手机或用户生产图库验收。
+- **真实后端已完成，并分别在 Android 37 模拟器和 realme RMX3888（Android 16）真机验收过主链路**：真机此前完成 50 张照片上传、逐字节核验与日志读取；2026-12-21 又在真机实际生产配置上核对 comment 的 29 张 HEIC（文件名为 `.png`）与 Camera 的 2 张 HEIC 缩略图修复，以及 App 侧保存记录进入日志页。该轮只读缩略图/原始库并写派生缓存，没有再执行一次上传或新的手机保存，也未覆盖全部机型、Android 6–9 保存路径、厂商后台回收或用户生产库的整本保存。
 - 上传/复制校验路径没有调用媒体解码器来确认内容格式；类型检查是 `image|video` 白名单 + MIME 类别 + 扩展名类别，落盘后核对完整摘要和字节数。在线缩略图是单独的派生解码路径，只读 VERIFIED 正式文件，输出仅进入私有 `derived/thumbnails`，不作为原文件、备份资格、日志或用户文件展示的证据，也不会写回原媒体或目标。
 - 在线目录为了“当前可读”每次请求都实时 stat/open VERIFIED 候选，但不重算整文件摘要；因此目标离线/断卷时可能让部分项暂时从列表消失，响应只包含当前可读项并以逐请求快照为准。权限/I/O/描述符耗尽等基础设施失败会以可重试 `TARGET_UNAVAILABLE` 返回而不是成功空库；真实权限拒绝/EMFILE 场景由错误分类及目标根故障注入覆盖，未在所有文件系统上物理注入。
-- 缩略图默认限容 256 MiB、生成并发 2/读取并发 8、队列 64、15 s 超时；但未对上万项缓存同时命中、持续恶意图片/视频解码、FFmpeg 漏洞面或吞吐做压力/安全测试。视频抽帧期间会在 `derived/thumbnail-work` 短暂保存一份经同一已校验句柄复制出的完整可寻址快照（最多约 2×单个视频大小的临时盘占用），正常/失败立即删除，进程崩溃则可能遗留到下次启动且 mtime 超过 `max(2×timeout, 60s)` 时清理；它不是缓存或在线来源，服务端临时盘仍需按最大并发视频规模留空间。`@ffmpeg-installer/ffmpeg 1.1.0` 捆绑的是较旧的 FFmpeg 构建（约 4.1 世代，LGPL-2.1）；本项目只把它作为可替换本地解码器，生产部署对不可信上传者应通过 `IMAGEBACK_FFMPEG_PATH` 换用当前受维护的 FFmpeg 并保持进程权限隔离。Sharp 0.35.6 的 HEIC/HEIF/AVIF 等格式取决于平台 libvips 构建，不能解码时只是 `THUMBNAIL_UNAVAILABLE`，原文件查看/保存仍不受影响。
+- 缩略图默认限容 256 MiB、生成并发 2/读取并发 8、队列 64、15 s 超时；但未对上万项缓存同时命中、持续恶意图片/视频解码、FFmpeg/libheif 漏洞面或吞吐做压力/安全测试。视频抽帧期间会在 `derived/thumbnail-work` 短暂保存一份经同一已校验句柄复制出的完整可寻址快照（最多约 2×单个视频大小的临时盘占用），正常/失败立即删除，进程崩溃则可能遗留到下次启动且 mtime 超过 `max(2×timeout, 60s)` 时清理；它不是缓存或在线来源，服务端临时盘仍需按最大并发视频规模留空间。HEIC 解码会在生成并发许可内额外占用内存：每张最多约 64 MiB 压缩输入 + 50 MP RGBA 原始像素（约 200 MiB）及 Worker/WASM 工作空间，默认两路并发时短暂 RSS 约数百 MiB，Worker 结束即释放；应用进程需要为手机 HEIC 查询预留此内存上界，50 MP/64 MiB 以上会回退为 `THUMBNAIL_UNAVAILABLE`，不影响原件。`@ffmpeg-installer/ffmpeg 1.1.0` 捆绑的是较旧的 FFmpeg 构建（约 4.1 世代，LGPL-2.1），不能解 HEIC；本项目把它作为可替换的视频帧解码器，生产部署对不可信上传者应通过 `IMAGEBACK_FFMPEG_PATH` 换用当前受维护的 FFmpeg 并保持进程权限隔离。Sharp 0.35.6 继续处理其他受支持格式；其 AVIF/非 HEVC HEIF 等取决于 libvips 构建，不能解码时只是 `THUMBNAIL_UNAVAILABLE`，原文件查看/保存仍不受影响。
 - SQLite/Node 单进程、单实例；高并发吞吐/十万项大目录/数十 GB 真实文件未做压测。磁盘满、权限损失/挂载断开路径有处理与故障注入测试（靠目标离线/外部篡改/清理 staging），未用真实写满整块磁盘做物理压力验收。
 - 重启用目录的复核是逐目录重新读取摘要；极大媒体量时首次启用可能需要时间，期间该目录不计绿色。复核/补齐/复制读取同一磁盘会共享 IO，不承诺吞吐数字。
 - 真机补充验收（realme RMX3888/Android 16）：实际通过局域网连接本后端，按数量备份 50 张图片成功，50/50 文件在手机与服务端 SHA-256 一致，详见 [docs/REAL_DEVICE_VERIFICATION.md](docs/REAL_DEVICE_VERIFICATION.md)。本轮发现并修复了 Worker 直接终结操作时 staging 延迟清理的问题，回归用例已加入。

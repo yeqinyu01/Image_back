@@ -18,6 +18,7 @@ import com.example.image_back.domain.OnlineMedia
 import com.example.image_back.domain.OnlineSaveOrigin
 import com.example.image_back.domain.OnlineSaveRequest
 import com.example.image_back.domain.ApiProfile
+import com.example.image_back.domain.RestoreTaskState
 import com.example.image_back.domain.hasEnoughRestoreSpace
 import com.example.image_back.domain.restoreSpaceRequirement
 import com.example.image_back.transfer.RestorePublishException
@@ -69,7 +70,10 @@ data class OnlineLibraryUiState(
         get() = previewMediaId?.let { id -> media.firstOrNull { it.mediaId == id } }
 
     val visibleRestore: RestoreTaskWithItems?
-        get() = restore?.takeIf { it.task.serverBaseUrl == serverBaseUrl }
+        get() = restore?.takeIf {
+            it.task.serverBaseUrl == serverBaseUrl &&
+                runCatching { RestoreTaskState.valueOf(it.task.state) }.getOrNull()?.isActive == true
+        }
 }
 
 /**
@@ -104,7 +108,7 @@ class OnlineLibraryViewModel(private val container: AppContainer) : ViewModel() 
             }
         }
         viewModelScope.launch {
-            container.database.restoreDao().observeLatest().collect { task ->
+            container.database.restoreDao().observeActive().collect { task ->
                 _state.update { it.copy(restore = task) }
             }
         }
@@ -568,7 +572,7 @@ class OnlineLibraryViewModel(private val container: AppContainer) : ViewModel() 
                 container.restoreEngine.enqueue(profile, request)
                 _state.update { it.copy(confirmingSave = false, saveConfirmation = null) }
                 container.startRestores()
-                _messages.tryEmit("已开始保存到手机，可在“在线图库”查看进度")
+                _messages.tryEmit("已开始保存到手机，可在“在线图库”查看进度；完成后结果记入“日志”")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -187,3 +187,31 @@ npm run verify
 - 没有做万项/十万级媒体与数十 GB 视频压测；没有对真实 EACCES/EMFILE/断卷全部物理注入（以目标根故障、目录替换、等长篡改、损坏媒体等测试覆盖逻辑）；没有验证所有图片/视频容器、HEIC/AVIF、异常媒体资源上限、持续恶意解码。`@ffmpeg-installer/ffmpeg 1.1.0` 为较旧 LGPL 构建，可 `IMAGEBACK_FFMPEG_PATH` 换受维护版本；详细安全/性能边界见 README 第8节。
 - 未在 UI 注入整本保存取消/进程强杀/磁盘不足/同名异内容冲突；App 的恢复状态机/JVM测试与后端Range/416/流失败测试分别覆盖，仍是后续真机与规模验证项。
 - 验收结束关闭临时后端（8798）和 AVD；临时 `%TEMP%/imageback-library-e2e` 数据、目标、日志、生成媒体、拉取 Room 副本均未写入仓库；仓库只保留源码/测试/文档/截图与本地构建 APK。
+
+## 10. 2026-12-21 真机反馈：HEVC HEIF/HEIC 缩略图修复
+
+### 10.1 真机现象与根因
+
+- 用户在已配置正式后端的 **realme RMX3888（Android 16）** 上反馈：`comment` 图集内多张图片缩略图只显示图片占位，`Camera` 也有少数图片一样，但点进预览可以正常看原图。App 当时是 1.3 (4)，后端是 8787 上的正式数据目录，不是临时服务。
+- 只读统计生产诊断的 `library.thumbnail_failed`：114 次失败归并为 **31 个不同 mediaId**，恰好是 `comment` 的 **29 张**（声明 `image/png`）与 `Camera` 的 **2 张**（声明 `image/heic`），没有其他图集/类型失败。按已生成缓存键逐项核对，修复前这 31 项均无 WebP 缓存；其余已访问的 JPEG 等图片有 300 个 WebP / 55 个 JPEG 视频缩略图。不是 Bearer、Coil 缓存、URL 或文件资格问题。
+- 用已校验副本的只读字节复现：这 29 个 `.png` 与 2 个 `.heic` 的实际容器全是 **HEVC 压缩的 HEIF/HEIC**，Sharp `metadata()` 可以读出容器，但解码报“HEVC compression not built in / 需要 libde265”。comment 的真实原因是生产/分享工具把 HEIC 内容命名为 `.png` 并声明 `image/png`；App 原图由 Android 系统解码所以能显示。npm 自带旧 FFmpeg 不能识别 HEIF 容器，单独换 FFmpeg 输入并不能修复。
+- 新增正式依赖 `heic-decode 2.1.0`（ISC，依赖 `libheif-js`，实际解码包为 LGPL-3.0；`package-lock.json` 锁定）。用真实 31 个失败文件做只读解码试验，31/31 得到 RGBA 像素，尺寸与 Sharp 容器元数据一致；其中最大的 3.5 MB HEIC 在单进程顺序试验中约 1.17 s，全部 31 个顺序累计约 6.3 s（不是正式 Worker 并发基准）。
+
+### 10.2 实现与资源边界
+
+- `src/library-thumbnails.ts` 在 `renderImage` 从**同一已校验 FileHandle** 读取前 64 字节判断 `ftyp` 与实际品牌，不信任扩展名、客户端 MIME 或数据库 MIME。HEIC/HEVC 分支从同一句柄复制经过资格验证的完整字节；Sharp 对这份字节先只读容器元数据，核对压缩为 `hevc`、像素不超过 50 MP、输入不超过 64 MiB，再交新 Worker 解码；RGBA 回主线程后仍用 Sharp 限到长边 512 px、不放大、WebP quality 76、不写元数据。普通格式继续走原有 Sharp 流式解码。所有返回内容仍由原 `file.handle.stat` 做生成后身份复核，调用方的当前可读性校验、强 ETag/Range、内容只读和缓存 LRU 口径不变。
+- `src/heic-worker.ts` 是每次查询独立的 Worker（默认生成并发仍为 2）。`heic-decode` 的解码主要为同步 CPU，不能放 HTTP 主线程；Worker 只收到已验证字节的副本，不接收任何用户可见路径。Worker 成功转移 RGBA 后由主线程终止释放 WASM 内存；失败只返回固定类别，不回传可能带元数据/路径的原始解码异常。超时/启动失败/解码失败/尺寸非法映射为固定 `errorCode` 的 `THUMBNAIL_UNAVAILABLE`，负缓存和原文件可用性不变。
+- `src/heic-decode.d.ts` 提供最小类型声明；`tsconfig.build.json` 会把 Worker 编到 `dist/heic-worker.js`。测试直接执行 `.ts` 时由 Node 24 的 erasable TypeScript 支持启动同一 Worker；不依赖系统 libheif、Admin 页面或新环境变量。HEIC 分支不写 `thumbnail-work` 快照（只有视频仍用私有快照）；Worker/WASM 的内存释放依赖成功/失败/超时后的 terminate，本实现每次一用避免常驻池持有 WASM 堆。
+- 边界：HEIC 50 MP 是独立的更保守上限（RGBA 每张最多约 200 MiB，另加压缩输入/Worker/WASM 内存；两路并发可能数百 MiB）；大于 50 MP、64 MiB、非 HEVC 的 HEIF、异常/恶意 HEIF 未做兼容及压力保证，会回退 404 不影响原文件。未测 48/50 MP 手机、所有厂商 HEIC 变体或持续并发攻击；不是把“支持 HEIC 缩略图”写成所有图片格式全部验收。
+
+### 10.3 自动化回归
+
+- `npm run verify`：严格 typecheck、构建通过；**12 个测试文件、40 个测试全部通过，0 failure / 0 skipped**。此前 39 项全部保留，`test/library.test.ts` 由 10 增至 **11 项**。
+- 新测试夹具 `test/fixtures/example-heic.heic`（718,114 字节）来自 libheif v1.19.7 `examples/example.heic`，随附上游 `examples/COPYING` 的 MIT 许可；夹具是实际 `mif1` 主品牌、兼容品牌含 `heic`、HEVC 压缩、1280×854 图片，不是改后缀的 JPEG。
+- 测试用同一真实 HEIC 字节分别以 `comment_camera_export.png / image/png` 和 `IMG_real_camera.heic / image/heic` 经正式上传/复制/VERIFIED；两项目录 MIME 仍如实返回客户端声明，不靠改数据库 MIME 或改名来“修复”。两项 `GET thumbnail` 均 200 WebP、512×342、无 alpha；缩略图由 Worker 从验证字节派生，原 `GET content` 与 HEIC 输入逐字节一致，整库 DB 指纹/目标树摘要未变，`thumbnail-work` 无残留（HEIC 不创建快照）。现有损坏图片 `THUMBNAIL_UNAVAILABLE`、缓存 LRU、非 faststart 视频抽帧、流篡改中止、目录逃逸、503 等 39 项回归全部保留。
+- 最终后端（含 HEIC 50 MP/64 MiB 上限）重新构建并加载到正式 8787 进程；App 最终 1.4 (5) 重新安装。此后真机重新进入 comment 和 Camera，新请求无 `library.thumbnail_failed`；对原 31 个失败媒体逐项计算当前 cache key **31/31 WebP 已存在**，`thumbnail-work` 为空。此验证读用户真实数据与私有派生缓存，不改动用户备份状态、目标文件或手机已保存文件；不在仓库提交含私人相册/原名的截图。
+
+### 10.4 未验证边界
+
+- 本轮只验证了 `comment` 的 29 张（伪 PNG/HEIC）和 `Camera` 的 2 张 HEIC 的真实缩略图修复，以及真机 App 的日志页展示；没有对其余全部 4,000+ 生产图片/视频逐个解码，也没有做 HEIC 大尺寸/并发压力。最大 50 MP/64 MiB 是防护边界不是实测兼容承诺。
+- 没有重新执行一次新上传、新保存、取消保存或失败重试的真机 UI 流程；本轮只通过 ADB 打开图集/读取已有保存记录，后端只重启加载新构建并让 App 读取派生缩略图。手机保存日志的映射、排序和失败/取消文案由 App JVM 测试覆盖，删除/重试的最终真机交互边界见 App 验证第 12 节。

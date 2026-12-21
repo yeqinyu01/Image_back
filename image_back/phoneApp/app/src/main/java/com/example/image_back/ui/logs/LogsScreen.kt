@@ -54,7 +54,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.image_back.data.remote.DoubtfulDto
-import com.example.image_back.data.remote.LogDto
 import com.example.image_back.ui.components.EmptyState
 import com.example.image_back.ui.components.PageHeader
 import com.example.image_back.ui.components.ToneBanner
@@ -73,10 +72,11 @@ fun LogsScreen(
     onDeleteOne: (String) -> Unit,
     onDeleteSelected: () -> Unit,
     onOpenSettings: () -> Unit,
+    onRetrySave: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var detailLog by remember { mutableStateOf<LogDto?>(null) }
-    var pendingSingle by remember { mutableStateOf<LogDto?>(null) }
+    var detailLog by remember { mutableStateOf<LogEntry?>(null) }
+    var pendingSingle by remember { mutableStateOf<LogEntry?>(null) }
     var confirmBatch by remember { mutableStateOf(false) }
 
     Box(modifier.fillMaxSize()) {
@@ -92,11 +92,11 @@ fun LogsScreen(
         ) {
             item {
                 PageHeader(
-                    kicker = "PERMANENT LOG · 永久留存",
-                    title = "备份日志",
-                    subtitle = "每次备份和一轮补齐结束后写一条简明结果：成功数量、有疑惑的原始文件名和其他提示。日志不会自动过期或清理。",
+                    kicker = "ACTIVITY LOG · 操作记录",
+                    title = "备份与保存日志",
+                    subtitle = "每次备份、补齐和保存到手机结束后写一条简明结果：成功数量、有疑惑的原始文件名和其他提示。服务器备份日志与这台手机的保存日志都在这里查看。",
                     trailing = {
-                        if (state.serverReady && state.logs.isNotEmpty() && !state.deleting) {
+                        if (state.logs.isNotEmpty() && !state.deleting) {
                             if (state.selectionMode) {
                                 TextButton(onClick = onExitSelection) { Text("取消") }
                             } else {
@@ -124,17 +124,17 @@ fun LogsScreen(
                     }
                 }
             }
-            if (!state.serverReady) {
+            if (!state.serverReady && state.logs.isEmpty()) {
                 item {
                     EmptyState(
                         icon = Icons.Rounded.ReceiptLong,
                         title = "连接后端后查看日志",
-                        message = "日志保存在服务器并永久保留。请先在设置中保存服务器地址与访问令牌，再回来刷新。",
+                        message = "服务器备份日志保存在服务器并永久保留；保存到手机的结果记在本机。请先在设置中保存服务器地址与访问令牌，再回来查看服务器日志。",
                         actionLabel = "去设置",
                         onAction = onOpenSettings,
                     )
                 }
-            } else if (!state.hasLoaded && state.loading) {
+            } else if (state.logs.isEmpty() && state.loading) {
                 item {
                     Column(
                         Modifier.fillMaxWidth().padding(vertical = 54.dp),
@@ -146,6 +146,15 @@ fun LogsScreen(
                     }
                 }
             } else {
+                if (!state.serverReady) {
+                    item {
+                        ToneBanner(
+                            icon = Icons.Rounded.Info,
+                            title = "当前仅显示本机保存日志",
+                            message = "服务器备份日志需要连接后端后查看；这台手机上已经结束的保存记录仍会保留在这里。",
+                        )
+                    }
+                }
                 if (state.error != null && state.logs.isNotEmpty()) {
                     item {
                         ToneBanner(
@@ -171,8 +180,8 @@ fun LogsScreen(
                         } else {
                             EmptyState(
                                 icon = Icons.Rounded.ReceiptLong,
-                                title = "还没有备份日志",
-                                message = "完成一次备份任务或一轮旧文件补齐后，这里会出现一条永久保留的结果。删除日志只删除记录，不会改变任何备份状态或文件。",
+                                title = "还没有日志",
+                                message = "完成一次备份任务、一轮旧文件补齐或一项保存到手机后，这里会出现一条结果。删除日志只删除记录，不会改变任何备份状态或文件。",
                                 actionLabel = "刷新",
                                 onAction = onRefresh,
                             )
@@ -182,13 +191,13 @@ fun LogsScreen(
                     item {
                         ToneBanner(
                             icon = Icons.Rounded.Info,
-                            message = "成功数量只统计全部启用目录均已校验的媒体。只有部分目录完成或失败的媒体，会以原始文件名列入“有疑惑”，不会计入成功数量。",
+                            message = "服务器备份的成功数量只统计全部启用目录均已校验的媒体；保存到手机日志单独标明“保存到手机”，不会计入服务器备份成功数。未完成或未保存的原始文件名和原因列在“有疑惑”。",
                         )
                     }
                     if (state.selectionMode) {
                         item {
                             Text(
-                                "选择要删除的日志。只删除日志记录，不删除备份文件，不改变绿蓝状态、副本记录或已校验结果。",
+                                "选择要删除的日志。只删除日志记录，不删除已备份或已保存到手机的文件，不改变绿蓝状态、副本记录或已校验结果。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.secondary,
                             )
@@ -203,6 +212,10 @@ fun LogsScreen(
                             onToggle = { onToggleSelected(log.id) },
                             onOpen = { detailLog = log },
                             onDelete = { pendingSingle = log },
+                            onRetry = {
+                                log.taskId?.let(onRetrySave)
+                                detailLog = null
+                            },
                         )
                     }
                     item {
@@ -227,7 +240,10 @@ fun LogsScreen(
     }
 
     detailLog?.let { log ->
-        LogDetailDialog(log = log, onDismiss = { detailLog = null })
+        LogDetailDialog(log = log, onDismiss = { detailLog = null }) {
+            log.taskId?.let(onRetrySave)
+            detailLog = null
+        }
     }
 
     pendingSingle?.let { log ->
@@ -238,7 +254,7 @@ fun LogsScreen(
             text = {
                 Column {
                     Text(
-                        "仅删除日志记录，不删除任何备份文件，不改变绿蓝状态、副本记录或已校验结果。删除后无法恢复。",
+                        "仅删除日志记录，不删除已备份或已保存到手机的文件，不改变绿蓝状态、副本记录或已校验结果。删除后无法恢复。",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(9.dp))
@@ -269,7 +285,7 @@ fun LogsScreen(
             title = { Text("删除选中的 ${state.selectedIds.size} 条日志？") },
             text = {
                 Text(
-                    "仅删除这些日志记录，不删除任何备份文件，不改变媒体绿蓝状态、副本记录或已校验结果。其他未选日志不受影响。删除后无法恢复。",
+                    "仅删除这些日志记录，不删除已备份或已保存到手机的文件，不改变媒体绿蓝状态、副本记录或已校验结果。其他未选日志不受影响。删除后无法恢复。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -288,7 +304,8 @@ fun LogsScreen(
     }
 }
 
-private fun kindLabel(kind: String): String = when (kind.lowercase()) {
+internal fun kindLabel(kind: String): String = when (kind.lowercase()) {
+    "save" -> "保存到手机"
     "backfill" -> "旧文件补齐"
     "verify", "verification" -> "备份复核"
     "manual", "by_count", "retry" -> "照片备份"
@@ -297,13 +314,14 @@ private fun kindLabel(kind: String): String = when (kind.lowercase()) {
 
 @Composable
 private fun LogCard(
-    log: LogDto,
+    log: LogEntry,
     selectionMode: Boolean,
     selected: Boolean,
     deleting: Boolean,
     onToggle: () -> Unit,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
+    onRetry: () -> Unit,
 ) {
     val previewDoubtful = log.doubtful.take(3)
     val hiddenCount = log.doubtful.size - previewDoubtful.size
@@ -362,7 +380,7 @@ private fun LogCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "项全部启用目录已校验",
+                            log.successLabel,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 4.dp),
@@ -405,6 +423,9 @@ private fun LogCard(
             if (!selectionMode) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onOpen) { Text(if (log.doubtful.size > 3 || log.notes.size > 2) "查看完整日志" else "详情") }
+                    if (log.canRetrySave) {
+                        TextButton(onClick = onRetry, enabled = !deleting) { Text("重试未完成项") }
+                    }
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = onDelete, enabled = !deleting) {
                         Icon(
@@ -480,8 +501,8 @@ private fun LogsFooter(state: LogsUiState, onLoadMore: () -> Unit, onRetry: () -
             state.nextCursor != null -> OutlinedButton(onClick = if (state.error != null) onRetry else onLoadMore) {
                 Text(if (state.error != null) "重试加载" else "加载更早的日志")
             }
-            state.logs.isNotEmpty() -> Text(
-                "已显示全部日志 · 永久保留，不会自动清理",
+            state.serverReady && state.hasLoaded -> Text(
+                "已显示全部服务器日志 · 本机保存记录保留到手动删除",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -521,7 +542,7 @@ private fun LogsSelectionBar(
                 Column(Modifier.weight(1f)) {
                     Text("已选 ${state.selectedIds.size} 条", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        if (state.selectedIds.isEmpty()) "勾选日志后可批量删除" else "只删除日志，不影响备份",
+                        if (state.selectedIds.isEmpty()) "勾选日志后可批量删除" else "只删除日志，不删文件",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -542,7 +563,7 @@ private fun LogsSelectionBar(
 }
 
 @Composable
-private fun LogDetailDialog(log: LogDto, onDismiss: () -> Unit) {
+private fun LogDetailDialog(log: LogEntry, onDismiss: () -> Unit, onRetry: () -> Unit) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -576,7 +597,7 @@ private fun LogDetailDialog(log: LogDto, onDismiss: () -> Unit) {
                         )
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            "项全部启用目录已校验",
+                            log.successLabel,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 4.dp),
@@ -607,13 +628,25 @@ private fun LogDetailDialog(log: LogDto, onDismiss: () -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(16.dp))
+                    if (log.canRetrySave) {
+                        Button(onClick = onRetry) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("重试未完成项")
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            "用户日志只显示以上三类内容，不包含哈希、目录结果矩阵、内部错误码或堆栈。日志永久保留；删除日志不会改变任何备份状态、副本记录或文件。",
+                            if (log.isLocalSave) {
+                                "本机保存日志保留在这台手机上，直到你删除日志或清除应用数据。删除保存日志不会删除手机里已保存的原文件，也不会修改服务器文件、备份状态或服务器日志。"
+                            } else {
+                                "用户日志只显示以上三类内容，不包含哈希、目录结果矩阵、内部错误码或堆栈。服务器日志永久保留；删除日志不会改变任何备份状态、副本记录或文件。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp),

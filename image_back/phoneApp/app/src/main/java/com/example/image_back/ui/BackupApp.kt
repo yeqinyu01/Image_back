@@ -324,6 +324,7 @@ fun BackupApp(container: AppContainer) {
                         onDeleteOne = logsVm::deleteOne,
                         onDeleteSelected = logsVm::deleteSelected,
                         onOpenSettings = openSettings,
+                        onRetrySave = logsVm::retrySave,
                         modifier = contentModifier,
                     )
                 }

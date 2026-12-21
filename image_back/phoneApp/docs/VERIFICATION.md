@@ -262,3 +262,33 @@
 - 使用两个启用目标、3 项小型真实媒体（2 JPEG、1 H.264 MP4），不是万项相册/数十 GB 压测；未做慢网、锁屏长视频、取消/强杀恢复、磁盘不足、同名异内容冲突等界面级故障注入。核心容量/进度/取消/冲突恢复策略由 JVM 测试及后端测试覆盖，仍须真机/故障注入补验。
 - 缩略图边界：JPEG 与 H.264 已实际生成 WebP/JPEG；其他格式、HEIC/AVIF、异常/恶意媒体资源极限、FFmpeg 旧构建安全边界未做全面验收。缺失/损坏缩略图不影响目录与原件查看/保存的路径由后端测试覆盖。
 - 验收用临时数据、目标、生成图片/视频、App Room 数据库拉取副本和日志不写入仓库；仓库只保留源码、测试、文档、本地重建 APK 和上述真实截图。没有验证用户生产后端/生产图库的在线浏览，不把隔离真实后端联调当作生产部署。
+
+## 12. 2026-12-21 真机反馈修复：HEIC 缩略图与保存记录进入日志（最终 1.4 (5)）
+
+### 12.1 真机现场与根因
+
+- 用户提供同一台 **realme RMX3888（Android 16 / API 36）** 真机连接，安装版本核对为 1.3 (4)，使用用户原有正式 8787 后端和本地图库，不是临时契约服务。现场看到 `comment` 多张缩略图只有占位、`Camera` 也有少数占位，点进原图正常；在线页仍有“保存到手机 · Camera / 共 1 项 / 已保存 0 · 已存在 1 / 清除记录”的已完成卡。
+- 只读后端诊断得出 114 次 `library.thumbnail_failed` 归并为 **31 个 mediaId**：comment 29 张声明 `image/png`、Camera 2 张声明 `image/heic`，与现场完全对应。实际文件头/Sharp 元数据显示 31 项全是 HEVC HEIF；comment 是伪 `.png` 扩展名。Sharp 预构建可读 HEIF 容器但缺 HEVC 解码插件，旧 FFmpeg 又不识别 HEIF 容器；App 原图由 Android 自己解码，所以可正常查看。不是 App 缓存脏、网络或权限问题。后端最终修复见[第 10 节](../../backEnd/docs/VERIFICATION.md)。
+- 保存卡的数据来源是 Room `restore_tasks/restore_items`，此前 `observeLatest()` 不筛终态，在线页一直展示最近任务。保存一直只写本机，服务器 `backup_logs` 没有这些记录，所以应把本机终态任务并到日志页展示，而不是伪造服务器日志或新增重复表。
+
+### 12.2 App 实现（版本 1.4 / versionCode 5）
+
+- 新增 `ui/logs/LogModels.kt`：把服务器 `LogDto` 与本机终态 `RestoreTaskWithItems` 映射为统一 `LogEntry`，按显示时间倒序合并。`kind=save` 的标签是“保存到手机”；成功数=`SAVED + ALREADY_EXISTS`，文案“项已保存到手机（含已存在）”；注意提示包括本次新保存/已存在/失败/取消的准确数量与“不修改服务器/备份颜色”的说明。
+- 保存失败、同名异内容冲突或取消的非成功项以原始名+可读原因进入“有疑惑”；`PARTIAL/FAILED` 且有 `FAILED/CONFLICT` 项可“重试未完成项”，调用原 `RestoreEngine.retryFailed`，不新建服务器 operation。重试时该已终止日志退出完成态列表，在线页显示活动进度；再次终态后更新结果。已完成保存不显示可重试按钮。
+- `LogsUiState` 分开保存服务器分页与本机终态任务，计算属性 `logs` 合并；服务器分页/游标仍是远端权威，本机日志无网络也能显示，`finishedSaves` 变化会清理失效选择。`LogsViewModel` 处理单条/批量混合删除：`server:` ID 才调用日志删除/批量接口，本机 `save:` ID 调用 `RestoreEngine.dismissTask` 删除已终止本地任务，不调用写入备份状态或删手机文件。`retrySave` 负责本机重试。
+- `OnlineLibraryViewModel` 改用 Room `observeActive()`，只观察 `RUNNING/PAUSED_SYSTEM`；已完成/失败/取消任务不再占用在线页卡片，但仍保留 Room 行供日志页立即显示旧记录（**不新增表、不升 Room v2 版本、不动 schema 1/2**）。`BackupApp` 把日志重试回调接到 `LogsViewModel`；日志页标题改为“备份与保存日志”，支持纯本机日志和服务器刷新失败时仍保留本机记录，明确区分标签和删除说明。
+- 新增 `SaveLogMappingTest` 4 项：已完成（新保存/已存在汇总）、部分失败/冲突（原文件名、原因、可重试）、取消与活动过滤、混合排序/来源键/标签。既有 52 项全部保留，共 **13 个测试套件、56 项**。
+
+### 12.3 最终构建与真实设备验证
+
+- 最终执行 `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain`：**BUILD SUCCESSFUL**；**13 个测试套件、56 个 JVM 测试通过，0 failures / 0 errors / 0 skipped**；lint **0 errors / 12 warnings**（11 项依赖版本提示 + 1 项 lint 工具检查提示）。后端口径见第 10 节：**12 个测试文件、40 项全部通过**。
+- 最终 APK 已复制到 [dist/image-back-debug.apk](../dist/image-back-debug.apk)：**25,592,604 字节，SHA-256 `99C64E1CA6BD2931485D37599CB1363664E02C7B4CC125FCD61F993C02045A01`**。`adb install -r` 成功并保留现有用户数据，`dumpsys package com.example.image_back` 核对 **versionCode=5 / versionName=1.4**。
+- 真机后端先加载最终 HEIC 构建，最终 App 覆盖安装后启动。**在线列表**：不再出现“保存到手机 · Camera”已完成卡；打开 comment 图集显示 30 项可查看（29 图片、1 视频），从首屏到底部（包括视频帧和最后几张）均有真实缩略图；返回 Camera 图集，最前两项 `IMG…082854.heic`、`IMG…082908.heic` 均显示真实 HEIC 画面。按修复前 31 个 mediaId 逐项计算缓存键，**31/31** `.webp` 已实际存在；新进程诊断无 thumbnail_failed，`thumbnail-work` 空。两张 Camera HEIC 的缩略图分别约 19.6 KB / 26.8 KB，是真实派生输出，不是 App 用原图/占位替代。
+- **日志页**：最终 1.4 (5) 真机 UI 文本核对有标题“备份与保存日志”、三张本地记录标签“保存到手机”和时间 22:15/22:16；顶部卡片显示成功 **1**、文案“项已保存到手机（含已存在）”、有疑惑“无”、注意提示“本次新保存 0 项，手机中已存在 1 项。”及离线/不修改服务器说明。ADB 只读取到 App Room 有 **3 个 COMPLETED Camera 任务**（2 项 `SAVED`、1 项 `ALREADY_EXISTS`），升级后无需迁移全部成为本机保存日志。继续滚动，下面仍有服务器“照片备份”永久日志（成功 500/300 等），说明两类记录真实按时间合并，不是替换服务器日志。没有删除任何用户记录，也未修改已保存到手机的文件。
+- 本轮真机现场截图含私人相册原图、私人文件名；与[后端真机记录](../../backEnd/docs/REAL_DEVICE_VERIFICATION.md)第 2 节原则一致，**不复制进仓库截图目录**。只提交源码、测试夹具/许可、文档与重建 APK。
+
+### 12.4 边界
+
+- 本轮在真机实际验证的是已有 3 条已完成保存记录、旧保存卡消失、服务器日志合并、真实 HEIC 缩略图和最终 APK 安装。没有在用户手机上执行新的保存、删除日志、重试失败项或取消，以免改写用户现状；这些路径新增的纯映射/标签/顺序/计数由 4 项 JVM 测试、Room 查询编译与既有恢复状态机测试覆盖，仍缺真实失败/取消/删除 UI 回归。没有变更 RestoreEngine 下载/校验/发布逻辑，不把本轮说成重新跑了完整保存 E2E。
+- 更早的 Android 37 模拟器 3 项保存/哈希/绿色记录仍是 1.3 (4) 的历史验证，第 11 节保留不变；最终 1.4 (5) 的真机验证只覆盖上述问题修复范围。其他 Android/OEM、Android 6–9 保存发布、慢网/大视频/万项性能、故障注入和所有图片/视频格式仍属未全面验收边界。
+- 后端 HEIC 50 MP/64 MiB、Worker 每次一用与资源上限是新加的防护边界，不是已对全部手机高清 HEIC 做性能认证；详见后端验证第 10.4 节。
