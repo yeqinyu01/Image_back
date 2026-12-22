@@ -292,3 +292,26 @@
 - 本轮在真机实际验证的是已有 3 条已完成保存记录、旧保存卡消失、服务器日志合并、真实 HEIC 缩略图和最终 APK 安装。没有在用户手机上执行新的保存、删除日志、重试失败项或取消，以免改写用户现状；这些路径新增的纯映射/标签/顺序/计数由 4 项 JVM 测试、Room 查询编译与既有恢复状态机测试覆盖，仍缺真实失败/取消/删除 UI 回归。没有变更 RestoreEngine 下载/校验/发布逻辑，不把本轮说成重新跑了完整保存 E2E。
 - 更早的 Android 37 模拟器 3 项保存/哈希/绿色记录仍是 1.3 (4) 的历史验证，第 11 节保留不变；最终 1.4 (5) 的真机验证只覆盖上述问题修复范围。其他 Android/OEM、Android 6–9 保存发布、慢网/大视频/万项性能、故障注入和所有图片/视频格式仍属未全面验收边界。
 - 后端 HEIC 50 MP/64 MiB、Worker 每次一用与资源上限是新加的防护边界，不是已对全部手机高清 HEIC 做性能认证；详见后端验证第 10.4 节。
+
+## 13. 2026-12-22 品牌与启动图标更新（最终 1.5 (6)）
+
+### 13.1 视觉资源与名称
+
+- 用户提供 [轻云.jpg](../../轻云.jpg)（1706×1279 RGB JPEG，166,515 字节，带 ICC 配置）。资源生成前转换到 sRGB，不做拉伸或调色；取中心 1279×1279 方形裁切（x=213..1491），保留月亮与两朵主要花影。原图留在仓库作后续换图依据。
+- Android 8+ 自适应图标（`mipmap-anydpi-v26/ic_launcher.xml` 与 `ic_launcher_round.xml`）：`drawable-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher_foreground.webp` 是 108dp 满版照片层（432px@xxxhdpi 为 13,160 字节）；`ic_launcher_background.webp` 是匹配照片色调的高斯模糊层，供启动器视差/露出边缘时衔接；`ic_launcher_monochrome.webp` 是从暗色花影与亮月牙提取透明通道的无损单色主题层。两套基线 XML 均声明 `background`、`foreground`、`monochrome`，替换了原 Android 机器人矢量图；原先缺 `monochrome` 的 2 条 lint 提示已消除。
+- Android 7 及以下旧启动器：`mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.webp` 为 48/72/96/144/192px 圆角方形（20% 圆角），`ic_launcher_round.webp` 为同尺寸圆形；带透明通道并做抗锯齿，旧图已全部被新照片替换。
+- `res/values/strings.xml` 的 `app_name` 改为 **轻云图库**；`AlbumsScreen` 本机图集页标题与 `UploadEngine.TransferNotificationState` 默认标题同步为新名称。日志页中的“照片备份”是手动/按数量备份操作的类别标签，不是 App 显示名，保持原语义；`com.example.image_back` 包名、Room 数据库版本/表、备份/在线图库接口和已有设置数据均未改。
+- Manifest 版本升为 **versionName 1.5 / versionCode 6**，保证更新包能覆盖旧版且可与 1.4 (5) 发布产物区分。`.github/workflows/release-apk.yml` 的后续 Release 标题改为“轻云图库 <版本> (<构建>) · APK”；本次未推送标签、未上传或改写 GitHub Release。
+
+### 13.2 最终构建与核验
+
+- 执行 `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain`：**BUILD SUCCESSFUL**；**13 个测试套件、56 个 JVM 测试通过，0 failures / 0 errors / 0 skipped**；lint **0 errors / 12 warnings**（12 条均为原有依赖版本提示与 lint 工具检查提示，没有新增图标/资源错误）。本轮未改业务逻辑、测试或数据库。
+- 最终 APK 从 `app/build/outputs/apk/debug/app-debug.apk` 复制到 [dist/image-back-debug.apk](../dist/image-back-debug.apk)，两者 SHA-256 相同：**25,363,286 字节，SHA-256 `AA50468AEC457636AF8105BBC95F7A725BCD78F65A8FD953A8F70C099A385887`**（构建时间 2026-12-22 19:19:32，本机时间）。
+- `aapt2 dump badging`：包名 `com.example.image_back`，`versionCode='6'`、`versionName='1.5'`，`application-label:'轻云图库'`，应用图标指向 `res/mipmap-anydpi-v26/ic_launcher.xml`；`aapt2 dump xmltree` 可见 adaptive-icon 的 background/foreground/monochrome 三层。`apksigner verify` exit 0（v1/v2 签名，证书为既有 Android Debug 调试签名）；`zipalign -c -P 16 4` exit 0。
+
+### 13.3 Android 37 模拟器验收
+
+- 本轮 `adb devices` 仅列出无窗口测试 AVD `emulator-5554`，实体手机未连接；在 AVD 上 `adb install -r` 成功，`dumpsys package com.example.image_back` 核对 **versionCode=6 / versionName=1.5**，保留模拟器原有图集与连接数据。未在用户真机安装/覆盖，也未改用户手机数据。
+- 系统 App info 页面（[28-qingyun-app-info.png](screenshots/28-qingyun-app-info.png)）实际显示圆形自适应新图标：蓝天、月亮和两朵花影居中，无旧机器人图标；其下应用名显示“轻云图库”。`uiautomator` 读取该页文本包含“轻云图库”1 处、无“照片备份”。
+- 冷启动最终 APK 后（[29-qingyun-app-header.png](screenshots/29-qingyun-app-header.png)），本机图集页顶部大字为“轻云图库”，状态为服务器已连接、3 个系统图集/8 项媒体（模拟器既有合成验收数据，不是用户真机私图）；`uiautomator` 读到“轻云图库”和“在线图库”，未发现旧标题；应用可正常启动并加载原数据。截图来自无窗口模拟器 1080×2400，仅写入本轮新图。
+- 自适应圆形实机渲染已在 App info 中确认；Android 13+ 单色主题层的资源、透明通道与 lint 已通过，但未在启动器中开启“主题图标”开关做像素级验收。Android 7 及以下圆角/圆形图标已检查所有密度的 WebP 尺寸/透明通道并编入 APK，未启动旧系统 AVD 实看。更早第 12 节真机 HEIC/日志功能和后端联调结论不受本轮品牌资源改动影响，但本轮未重跑真机流程。

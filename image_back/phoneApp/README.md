@@ -1,9 +1,11 @@
-# 照片备份 · Android App
+# 轻云图库（ImageBack）· Android App
 
 第三阶段手机端实现，原始依据 `IB-REQ-001 v1.0` 与技术设计说明书 v0.1；此后已落地图集大小写身份合并与逐张上传后立即校验。
 第四阶段已新增真实后端 [backEnd](../backEnd/README.md)，并在 Android 37 模拟器完成 App ↔ 真实后端的联网联调；本目录保留 App 源码、构建产物与手机端文档。
 
 > **在线图库已双端实现并完成真实后端联调（2026-12-21）：** Android 端按[需求分析报告 v1.1](../document/照片备份需求分析报告.html)与[技术设计说明书 v0.2](../document/照片备份技术设计说明书.html)提供第五个入口、在线图集/媒体浏览、认证图片与视频预览、单项/整本图集原样保存到系统图集；[正式后端](../backEnd/README.md)也已实现 `/api/v1/library`。1.3 (4) 先在 Android 37 模拟器连接隔离数据目录的真实正式后端完成主链路；随后按 realme RMX3888（Android 16）真机反馈修复 HEIC 缩略图与保存记录位置，最终 debug APK 为 **1.4 (5)**。最终真机实际通过 comment/Camera HEIC 缩略图、在线页清理已完成保存卡片、旧保存记录并入日志页的验证；模拟器记录见[第 11 节](docs/VERIFICATION.md)，本轮真机增量见第 12 节。更早的 1.2 (3) 临时契约服务记录保留在第 10 节。
+
+> **品牌与图标更新（2026-12-22，1.5 (6)）：** 应用显示名由“照片备份”改为 **轻云图库**，本机图集页标题与上传通知默认标题同步。启动图标改用 [轻云.jpg](../轻云.jpg) 的居中裁切：Android 8+ 使用照片前景、模糊背景和 Android 13+ 单色主题层，旧系统使用圆角方形和圆形切图。包名、数据库、接口和备份数据均未改变；本轮版本验收见[第 13 节](docs/VERIFICATION.md)。
 
 - Android：Kotlin 2.2.10、Jetpack Compose、Material 3、minSdk 23、compile/targetSdk 37
 - 本地：Room、DataStore、Android Keystore（AES-256-GCM）
@@ -85,7 +87,7 @@
 
 ## 界面截图
 
-以下前 18 张截图由 Android 37 模拟器真实运行截取（1080×2400，无窗口模式），记录第三阶段功能；其数据来自当时临时本机验收桩，详见[验证记录](docs/VERIFICATION.md)，不属于项目后端。第四阶段连接真实 `../backEnd` 后重新上传 5 项、全部变绿、查看真实日志的截图位于 [backEnd/docs/screenshots](../backEnd/docs/screenshots)（`android37-real-backend-*.png`）。在线图库的 `18-online-*.png`～`23-local-album-after-restore.png` 是最初 1.2 (3) 使用临时契约服务的历史验收图；`24-real-backend-online-grid.png`～`27-real-backend-restored-green.png` 是 1.3 (4) APK 连接真实正式后端、重新解码真实缩略图并保存后的截图。1.4 (5) 真机截图含用户私人图片和相册内容，只在现场核对，**没有提交到仓库或截图目录**。
+以下前 18 张截图由 Android 37 模拟器真实运行截取（1080×2400，无窗口模式），记录第三阶段功能；其数据来自当时临时本机验收桩，详见[验证记录](docs/VERIFICATION.md)，不属于项目后端。第四阶段连接真实 `../backEnd` 后重新上传 5 项、全部变绿、查看真实日志的截图位于 [backEnd/docs/screenshots](../backEnd/docs/screenshots)（`android37-real-backend-*.png`）。在线图库的 `18-online-*.png`～`23-local-album-after-restore.png` 是最初 1.2 (3) 使用临时契约服务的历史验收图；`24-real-backend-online-grid.png`～`27-real-backend-restored-green.png` 是 1.3 (4) APK 连接真实正式后端、重新解码真实缩略图并保存后的截图。1.4 (5) 真机截图含用户私人图片和相册内容，只在现场核对，**没有提交到仓库或截图目录**。`28-qingyun-app-info.png`、`29-qingyun-app-header.png` 是 1.5 (6) 在 Android 37 模拟器上的图标/应用名和本机图集页标题验收图。
 
 | | |
 |---|---|
@@ -160,7 +162,7 @@ cd C:\Apps\DeepSeek\workspace\image_back\phoneApp
 ```
 
 - 可安装调试包：[dist/image-back-debug.apk](dist/image-back-debug.apk)（debug 签名，仅验收用；正式发布需打 release 包并由项目方签名）。
-- GitHub 版本发布：先把与标签匹配的 `docs/releases/v<version>-build<versionCode>.md` 和最终 APK 提交到 `main`，再推送标签 `v<version>-build<versionCode>`（例如 `v1.4-build5`）。[`.github/workflows/release-apk.yml`](../../.github/workflows/release-apk.yml) 会校验标签与 `versionName/versionCode`、用仓库的临时 GitHub 令牌创建带版本的 Release 并上传 `dist/image-back-debug.apk`，随后下载回读核对大小/SHA-256 并写入 `release-verified/<tag>` 验证回执标签。`v1.4-build5` 的发布说明见 [docs/releases/v1.4-build5.md](docs/releases/v1.4-build5.md)。
+- GitHub 版本发布：先把与标签匹配的 `docs/releases/v<version>-build<versionCode>.md` 和最终 APK 提交到 `main`，再推送标签 `v<version>-build<versionCode>`（例如 `v1.5-build6`）。[`.github/workflows/release-apk.yml`](../../.github/workflows/release-apk.yml) 会校验标签与 `versionName/versionCode`、用仓库的临时 GitHub 令牌创建带版本的 Release 并上传 `dist/image-back-debug.apk`，随后下载回读核对大小/SHA-256 并写入 `release-verified/<tag>` 验证回执标签。`v1.5-build6` 的发布说明见 [docs/releases/v1.5-build6.md](docs/releases/v1.5-build6.md)，历史 `v1.4-build5` 见 [docs/releases/v1.4-build5.md](docs/releases/v1.4-build5.md)。
 - APK SHA-256 与构建时间见[验证记录](docs/VERIFICATION.md)。
 - 首次启动必须由用户在系统弹窗授予媒体权限；通知权限在首次确认备份时再申请。拒绝通知不阻止媒体权限和前台服务工作，只是系统不显示通知内容。
 - 在“设置”填入已运行后端的局域网 IPv4/域名和端口、管理员生成的单客户端令牌，“验证并保存”。Android 17+ 首次会再弹出“本地网络”权限，要选择允许。当前仅支持局域网 HTTP；跨公网需在上线前部署 HTTPS，不能直接把本版明文通道暴露公网。
@@ -177,6 +179,8 @@ cd C:\Apps\DeepSeek\workspace\image_back\phoneApp
 后续在 **realme RMX3888（Android 16）真机**上覆盖安装同一最新 APK，通过 Wi-Fi 局域网连接真实后端：在 69 张图片的相册按数量处理最早的 50 张（50 图片/0 视频/103 MB），最终任务 50/50 已校验、日志成功 50、相册显示已备份 50/未备份 19；手机原始文件与后端正式副本 50/50 SHA-256 一致。详见[验证记录第 8 节](docs/VERIFICATION.md)及[后端真机记录](../backEnd/docs/REAL_DEVICE_VERIFICATION.md)。
 
 2026-12-21 真机反馈增量（最终 **1.4 (5)**）：`testDebugUnitTest + assembleDebug + lintDebug` **BUILD SUCCESSFUL，13 个测试套件、56 个 JVM 测试全通过，lint 0 errors / 12 warnings**（既有依赖版本/lint 工具提示）。最终 APK 覆盖 [dist/image-back-debug.apk](dist/image-back-debug.apk)：**25,592,604 字节，SHA-256 `99C64E1CA6BD2931485D37599CB1363664E02C7B4CC125FCD61F993C02045A01`**。真机最终确认 comment/Camera HEIC 缩略图实际显示、原 31 个失败项缓存 31/31、在线页旧保存卡消失，已有 3 条 Camera 保存记录与服务器日志合并显示在“备份与保存日志”并带“保存到手机”标签。详见[验证记录第 12 节](docs/VERIFICATION.md)及[后端验证第 10 节](../backEnd/docs/VERIFICATION.md)。
+
+2026-12-22 品牌与图标更新（**1.5 (6)**）：应用名改为“轻云图库”，图标使用用户提供的《轻云》照片并适配自适应图标、单色主题层和旧系统圆角/圆形图标；`testDebugUnitTest + assembleDebug + lintDebug` **BUILD SUCCESSFUL，13 个测试套件、56 个 JVM 测试全通过，lint 0 errors / 12 warnings**。最终 APK 覆盖 [dist/image-back-debug.apk](dist/image-back-debug.apk)：**25,363,286 字节，SHA-256 `AA50468AEC457636AF8105BBC95F7A725BCD78F65A8FD953A8F70C099A385887`**。Android 37 模拟器实际安装后 App info 显示新图标与应用名“轻云图库”，图集页标题同步；详见[验证记录第 13 节](docs/VERIFICATION.md)。
 
 尚未执行/不在本阶段：
 

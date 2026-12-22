@@ -42,7 +42,7 @@ import kotlinx.coroutines.withContext
 
 data class TransferNotificationState(
     val active: Boolean = false,
-    val title: String = "照片备份",
+    val title: String = "轻云图库",
     val text: String = "",
     val progress: Int? = null,
 )

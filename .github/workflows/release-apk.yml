@@ -48,7 +48,7 @@ jobs:
           VERSION_PART="${RELEASE_TAG#v}"
           VERSION="${VERSION_PART%-build*}"
           BUILD="${VERSION_PART##*-build}"
-          TITLE="ImageBack ${VERSION} (${BUILD}) · APK"
+          TITLE="轻云图库 ${VERSION} (${BUILD}) · APK"
 
           gh release create "$RELEASE_TAG" "$APK" \
             --verify-tag \

@@ -77,7 +77,7 @@ fun AlbumsScreen(
         item(span = { GridItemSpan(maxLineSpan) }) {
             PageHeader(
                 kicker = "LOCAL LIBRARY · 本机图库",
-                title = "照片备份",
+                title = "轻云图库",
                 subtitle = "只在你的确认下开始。图片与视频保留原始字节，不压缩、不改名。",
                 trailing = {
                     IconButton(onClick = onRefresh, enabled = !state.refreshing && !state.loading) {
