@@ -94,7 +94,7 @@ fun OnlinePreviewDialog(
         Column(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xFF090D0F))
+                .background(Color(0xFF0B1520))
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             Row(
@@ -147,7 +147,7 @@ fun OnlinePreviewDialog(
                 }
             }
             Column(
-                Modifier.fillMaxWidth().background(Color(0xFF11191B)).padding(horizontal = 18.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().background(Color(0xFF132130)).padding(horizontal = 18.dp, vertical = 12.dp),
             ) {
                 Text(
                     if (item.mediaKind == MediaKind.VIDEO) {

@@ -1,6 +1,7 @@
 package com.example.image_back.ui.media
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -315,9 +316,9 @@ private fun AlbumGrid(
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = if (state.selectionMode) 124.dp else 30.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (state.selectionMode) 124.dp else 30.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
@@ -375,7 +376,7 @@ private fun AlbumGrid(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("本图集媒体", style = MaterialTheme.typography.titleMedium)
+                        Text("本图集媒体", style = MaterialTheme.typography.headlineSmall)
                         Text(
                             buildList {
                                 val images = items.count { it.mediaKind == MediaKind.IMAGE }
@@ -405,11 +406,15 @@ private fun AlbumGrid(
                         selected = state.filter == BackupFilter.ALL,
                         onClick = { onSetFilter(BackupFilter.ALL) },
                         label = { Text("全部 ${items.size}") },
+                        shape = RoundedCornerShape(50),
+                        colors = galleryChipColors(),
                     )
                     FilterChip(
                         selected = state.filter == BackupFilter.BLUE,
                         onClick = { onSetFilter(BackupFilter.BLUE) },
                         label = { Text("未备份 $blueCount") },
+                        shape = RoundedCornerShape(50),
+                        colors = galleryChipColors(),
                         leadingIcon = if (state.filter == BackupFilter.BLUE) {
                             { Icon(Icons.Rounded.Check, null, Modifier.size(FilterChipDefaults.IconSize)) }
                         } else null,
@@ -418,6 +423,8 @@ private fun AlbumGrid(
                         selected = state.filter == BackupFilter.GREEN,
                         onClick = { onSetFilter(BackupFilter.GREEN) },
                         label = { Text("已备份 $greenCount") },
+                        shape = RoundedCornerShape(50),
+                        colors = galleryChipColors(),
                         leadingIcon = if (state.filter == BackupFilter.GREEN) {
                             { Icon(Icons.Rounded.Check, null, Modifier.size(FilterChipDefaults.IconSize)) }
                         } else null,
@@ -466,6 +473,16 @@ private fun AlbumGrid(
         }
     }
 }
+
+@Composable
+private fun galleryChipColors() = FilterChipDefaults.filterChipColors(
+    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    iconColor = MaterialTheme.colorScheme.primary,
+    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+)
 
 @Composable
 private fun StatusLegend(cached: Boolean) {
@@ -544,8 +561,8 @@ private fun MediaTile(
     } else {
         "预览 ${item.originalName}"
     }
-    val shape = RoundedCornerShape(13.dp)
-    val inner = RoundedCornerShape(if (borderWidth == 3.dp) 10.dp else 12.5.dp)
+    val shape = RoundedCornerShape(18.dp)
+    val inner = RoundedCornerShape(if (borderWidth == 3.dp) 15.dp else 17.dp)
     Box(
         Modifier
             .aspectRatio(1f)
@@ -674,10 +691,11 @@ private fun SelectionBottomBar(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
+        tonalElevation = 0.dp,
         shadowElevation = 14.dp,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
     ) {
         if (state.busyPreparing) {
             Row(
@@ -737,9 +755,9 @@ private fun QuantityDialog(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).widthIn(max = 480.dp).heightIn(max = 680.dp),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(32.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 4.dp,
+            tonalElevation = 0.dp,
         ) {
             Column(Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -783,6 +801,7 @@ private fun QuantityInputStep(
         OutlinedTextField(
             value = quantity.input,
             onValueChange = onInput,
+            shape = RoundedCornerShape(18.dp),
             label = { Text("要备份的数量 n") },
             placeholder = { Text("例如 10") },
             singleLine = true,

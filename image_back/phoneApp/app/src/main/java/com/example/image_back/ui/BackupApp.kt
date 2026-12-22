@@ -5,7 +5,20 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -16,12 +29,10 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -33,10 +44,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -48,6 +69,8 @@ import com.example.image_back.domain.AppTab
 import com.example.image_back.domain.LocalOperationState
 import com.example.image_back.ui.logs.LogsScreen
 import com.example.image_back.ui.logs.LogsViewModel
+import com.example.image_back.ui.components.QingyunBackdrop
+import com.example.image_back.ui.theme.LocalQingyunColors
 import com.example.image_back.ui.media.AlbumDetailScreen
 import com.example.image_back.ui.media.AlbumsScreen
 import com.example.image_back.ui.media.MediaEvent
@@ -207,8 +230,10 @@ fun BackupApp(container: AppContainer) {
         }
     }
 
+    QingyunBackdrop {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (mediaState.albumName == null && onlineState.selectedAlbumId == null) {
@@ -348,6 +373,7 @@ fun BackupApp(container: AppContainer) {
             }
         }
     }
+    }
 }
 
 private data class TabSpec(val tab: AppTab, val icon: ImageVector)
@@ -358,6 +384,8 @@ private fun BackupBottomBar(
     activeTasks: Int,
     onSelect: (AppTab) -> Unit,
 ) {
+    val palette = LocalQingyunColors.current
+    val dark = com.example.image_back.ui.theme.LocalIsDarkTheme.current
     val specs = listOf(
         TabSpec(AppTab.ALBUMS, Icons.Rounded.PhotoLibrary),
         TabSpec(AppTab.ONLINE, Icons.Rounded.CloudDownload),
@@ -365,33 +393,77 @@ private fun BackupBottomBar(
         TabSpec(AppTab.LOGS, Icons.Rounded.ReceiptLong),
         TabSpec(AppTab.SETTINGS, Icons.Rounded.Settings),
     )
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        color = palette.navSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = 18.dp,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = if (dark) 0.09f else 0.72f)),
     ) {
-        for (spec in specs) {
-            NavigationBarItem(
-                selected = selected == spec.tab,
-                onClick = { onSelect(spec.tab) },
-                icon = {
-                    if (spec.tab == AppTab.TASKS && activeTasks > 0) {
-                        BadgedBox(badge = { Badge { Text(activeTasks.toString()) } }) {
-                            Icon(spec.icon, contentDescription = null)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (spec in specs) {
+                val active = selected == spec.tab
+                val tint = if (active) palette.accentDeep else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable(role = Role.Tab, onClick = { onSelect(spec.tab) })
+                        .semantics(mergeDescendants = true) { this.selected = active }
+                        .padding(vertical = 3.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 50.dp, height = 36.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (active) {
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            palette.accent.copy(alpha = if (dark) 0.22f else 0.26f),
+                                            palette.accent.copy(alpha = 0.03f),
+                                        ),
+                                    )
+                                } else {
+                                    Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (spec.tab == AppTab.TASKS && activeTasks > 0) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(containerColor = palette.accentDeep, contentColor = Color.White) {
+                                        Text(activeTasks.toString(), fontWeight = FontWeight.Bold)
+                                    }
+                                },
+                            ) {
+                                Icon(spec.icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
+                            }
+                        } else {
+                            Icon(spec.icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
                         }
-                    } else {
-                        Icon(spec.icon, contentDescription = null)
                     }
-                },
-                label = { Text(spec.tab.label) },
-                alwaysShowLabel = true,
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f),
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-            )
+                    Spacer(Modifier.size(3.dp))
+                    Text(
+                        spec.tab.label,
+                        color = tint,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        letterSpacing = 0.4.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }

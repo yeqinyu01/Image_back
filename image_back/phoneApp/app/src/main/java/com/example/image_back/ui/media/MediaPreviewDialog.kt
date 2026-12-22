@@ -121,7 +121,7 @@ fun MediaPreviewDialog(
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xFF090D0F))
+                .background(Color(0xFF0B1520))
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             val landscape = maxWidth > maxHeight
@@ -154,7 +154,7 @@ fun MediaPreviewDialog(
                     )
                     Surface(
                         color = MaterialTheme.colorScheme.background,
-                        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                        shape = RoundedCornerShape(topStart = 31.dp, topEnd = 31.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(max = detailsMaxHeight),
                     ) {
                         PreviewDetails(
@@ -182,7 +182,7 @@ private fun PreviewStageColumn(
     modifier: Modifier = Modifier,
     onDismiss: () -> Unit,
 ) {
-    Column(modifier.background(Color(0xFF090D0F))) {
+    Column(modifier.background(Color(0xFF0B1520))) {
         Row(
             Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

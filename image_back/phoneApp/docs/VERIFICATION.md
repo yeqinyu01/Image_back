@@ -315,3 +315,49 @@
 - 系统 App info 页面（[28-qingyun-app-info.png](screenshots/28-qingyun-app-info.png)）实际显示圆形自适应新图标：蓝天、月亮和两朵花影居中，无旧机器人图标；其下应用名显示“轻云图库”。`uiautomator` 读取该页文本包含“轻云图库”1 处、无“照片备份”。
 - 冷启动最终 APK 后（[29-qingyun-app-header.png](screenshots/29-qingyun-app-header.png)），本机图集页顶部大字为“轻云图库”，状态为服务器已连接、3 个系统图集/8 项媒体（模拟器既有合成验收数据，不是用户真机私图）；`uiautomator` 读到“轻云图库”和“在线图库”，未发现旧标题；应用可正常启动并加载原数据。截图来自无窗口模拟器 1080×2400，仅写入本轮新图。
 - 自适应圆形实机渲染已在 App info 中确认；Android 13+ 单色主题层的资源、透明通道与 lint 已通过，但未在启动器中开启“主题图标”开关做像素级验收。Android 7 及以下圆角/圆形图标已检查所有密度的 WebP 尺寸/透明通道并编入 APK，未启动旧系统 AVD 实看。更早第 12 节真机 HEIC/日志功能和后端联调结论不受本轮品牌资源改动影响，但本轮未重跑真机流程。
+
+## 14. 2026-12-22 界面风格重构（最终 1.6 (7)）
+
+### 14.1 参考图、主题与共用组件
+
+- 用户提供 [ui风格.png](../../ui风格.png)（1152×2048 风格参考，只用于设计分析，**不打包进 APK，也不作为运行时背景**）。可落地的视觉语言记为「轻、透、暖、留白」：晨空浅蓝渐变、云白大圆角卡片、墨蓝 / 雾灰双语正文、右上暖金月亮、深色玻璃计数胶囊、月金选中光晕的五栏底部导航；完整设计令牌见 [UI_STYLE.md](UI_STYLE.md)。
+- 重写 `ui/theme/Color.kt`、`Theme.kt`、`Type.kt`：浅色为 `#DCEAF9 → #F5F8FD` 天空、`#FDFEFF` 卡片、`#253340` 墨蓝、`#617388` 雾灰蓝、`#E8B45C/#95652A` 月光金；背景绿 / 蓝 / 中性仍是备份语义色并调整为更高对比度。深色为蓝调夜空 `#0C1726 → #172638`、`#152435` 卡片、`#F0C77D` 月光。Shape 提升到 10/14/20/28/34dp；字体层级改为书法标题、Serif 图集名与数值、Sans 正文。
+- 新增开源字体 [Ma Shan Zheng](../app/src/main/res/font/qingyun_brush.ttf)（OFL 1.1，见 [许可证](licenses/MaShanZheng-OFL.txt)）；首页「轻云图库」52sp，其余一级页标题由 `PageHeader` 40sp 渲染。`PageHeader` 改为小星标 + 金色 kicker + 独立一行大标题 + 说明，trailing 按钮位于 kicker 行，长标题在 360dp 下不挤压。
+- 新增 `ui/components/QingyunBackdrop.kt`：全屏浅蓝纵向渐变、右上径向暖光、左下淡金余光和几条低透明度云丝、少量星尘；只绘制，不接收触摸。`QingyunMoonButton` 是参考图右上的奶油金月亮，同时承担首页刷新，加载时在月亮内显示进度，并提供 `contentDescription`。`QingyunSparkle` 是标题旁的小星标。
+- 重绘共用 `ToneBanner`（24dp 圆角、白边、月金/语义色图标圆底、可选胶囊按钮）、`EmptyState`（月晕 + 悬浮小白卡 + 星标）、`SectionCard`、`StatusPill`、`TypeGlyph`；`BackupApp` 的 `Scaffold` 改为透明并包在 `QingyunBackdrop` 中，自绘 `BackupBottomBar` 为上圆角 30dp 的微透明云白浮层，月金选中光晕 + 深铜色图标文字，未选雾灰蓝，任务进行中保留徽标。
+
+### 14.2 逐页重构范围
+
+- **图集首页**（`AlbumsScreen`）：首页专用 `LibraryHeader`（52sp 书法标题 + 一行手写感小句 + 右上月亮刷新）；服务器连接状态改为云白半透明胶囊；分组标题「我的图集」；第一本图集用全宽精选大卡（真实封面、深色玻璃数量胶囊、白色书名区、暖金圆箭头），其余为两列云白卡（28dp 圆角、1.04 封面比例、18sp Serif 书名、双行统计），空封面用天空渐变占位，授权引导重绘为月晕与悬浮卡片。
+- **图集详情**（`AlbumDetailScreen`）：统一页面主色；分区标题「本图集媒体」用 Serif 24sp，「按数量备份」用淡蓝 tonally 按钮；筛选 chip 改全圆、淡金选中、白底未选与月金图标；缩略图外圆角 18dp、内 15/17dp（仍保留绿色/蓝色语义边框、类型角标、进度和选择覆盖）；选择确认条与数量对话框改大圆角、去暖色 elevation 染色，数量输入框 18dp 圆角。
+- **在线图库**（`OnlineLibraryScreen` / `OnlinePreviewDialog`）：一级页 `PageHeader` 统一书法标题；在线图集卡为两列云白圆角卡（1.08 封面、18dp 缩略图、深色玻璃计数、来源「在线」胶囊与暖金箭头）；图集详情统一按钮/间距、三列圆角 18dp 媒体块；预览仍用深色蓝黑承载媒体，底部操作区改夜空蓝与月金主按钮，减少与浅色主界面的色温割裂。
+- **备份任务**（`TasksScreen`）：全白 30dp 卡片、8dp/10dp 柔和阴影；原有统计数字放入淡蓝圆角内嵌块，四/六列 FlowRow 仍在；状态 chip、进度条、展开/收起、继续/停止/重试/日志全部保留。**未改动任何任务状态机或文案语义**。
+- **日志**（`LogsScreen`）：标题页采用「备份与保存日志」书法大标题；日志卡 30dp 圆角、冷描边、7dp 阴影，保留绿色成功大数字、分类胶囊、有疑惑、注意提示、详情/重试/删除与多选工具条；选择工具条、完整日志 Dialog 去掉暖色 elevation，形状统一。
+- **设置**（`SettingsScreen`）：两张主卡（服务器连接、旧文件补齐）为 30dp 云白卡片、冷描边与 7dp 阴影；三个输入框与图集数量输入框改 18dp 圆角；连接测试 Banner 使用新 `ToneBanner`，令牌掩码/加密/开关/日期选择等业务提示保持原文。**未改动 SettingsViewModel、加密、权限或补齐契约**。
+- **预览详情**（`MediaPreviewDialog`）：原图/视频舞台仍为深色；底部详情面板保留浅色主题、上圆角加大到 31dp，新的 Serif 标题、StatusPill、Banner 自动生效。没有给用户图片加滤镜或改文件字节。
+
+### 14.3 最终构建与自动化结果
+
+- 最终执行 `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain`：**BUILD SUCCESSFUL**；**13 个测试套件、56 个 JVM 测试通过，0 failures / 0 errors / 0 skipped**（测试全部是原有业务/协议测试，本轮未改测试）。lint **0 errors / 12 warnings**：11 条 `NewerVersionAvailable` + 1 条 `ObsoleteLintCustomCheck`，没有新增 UI/资源/无障碍类告警。
+- 最终 APK 为 **versionName 1.6 / versionCode 7**，包名仍 `com.example.image_back`，应用标签仍「轻云图库」。`aapt2 dump badging` 核对版本、label 与 adaptive icon；`apksigner verify --print-certs` exit 0（v1/v2，Android Debug 证书）；`zipalign -c -P 16 4` exit 0。
+- APK 已从 `app/build/outputs/apk/debug/app-debug.apk` 复制到 [dist/image-back-debug.apk](../dist/image-back-debug.apk)：**29,215,873 字节，SHA-256 `4196C34D79DE8D881BCAAED9087EDDDAEB79AF9F88E69BC0321CF492B1099780`**，远端与 `dist` 哈希相同。体积较 1.5 增加约 3.85 MB，主要是打包了 5.86 MB 的 Ma Shan Zheng 字体（压缩后约 3.4 MB）；没有新增第三方库或后端依赖。
+
+### 14.4 Android 37 模拟器视觉与交互验收
+
+- 最终 APK 用 `adb install -r` 覆盖安装到无窗口 AVD `phoneApp_API_37` 成功（保留原验收数据），`dumpsys package` 为 versionCode 7 / versionName 1.6。先在浅色系统模式逐页截图，后切换系统深色模式（`cmd uimode night yes`）检查首页与设置再切回浅色；深色仍可读、没有纯黑字落在深底或浅字落在白卡上的问题。实体手机本轮未连接，**未在真机覆盖安装**。
+- 为检查有数据的在线图库 / 日志页，在宿主机临时目录 `%TEMP%/qingyun-ui-fixture` 启动仓库已编译的正式 `dist/server.js` 于 **8799**（独立数据目录、独立启用目标、管理员/客户端令牌只用于本轮验收）；通过管理 API 建立 1 个目标，通过 App 使用的正式操作/分片 API 上传 2 个图集共 6 张 JPEG（由用户提供的《轻云》照片裁切/调色生成，仅用于本轮模拟器视觉验收，不是用户真实图库也不进入仓库），两轮任务均 COMPLETED，服务器日志各成功 3 项、无疑惑。该临时后端、数据库、目标、图片与令牌在验收后已停止并清理，未碰 8787 生产后端/数据。
+- 模拟器设置页填入 `10.0.2.2:8799` 与仅本轮有效的令牌，点「验证并保存」实际通过：连接 Banner 显示「连接检查通过 / 连接成功，令牌有效 · 服务版本 1.0.0 · 设置已保存」，`uiautomator` 可读到保存后的地址；覆盖安装最终 1.6 后设置保持，截图见 [36-qingyun-ui-settings.png](screenshots/36-qingyun-ui-settings.png)。
+- 最终浅色截图（均 1080×2400 无窗口模拟器，新增于 `docs/screenshots/`）：
+  - [30-qingyun-ui-home.png](screenshots/30-qingyun-ui-home.png)：书法「轻云图库」、月亮刷新、连接胶囊、全宽精选 Camera 卡、两列次级相册卡与月金选中底部导航。封面来自 AVD 原有样例图集，非用户私图。`uiautomator` 读到标题、刷新按钮与 3 个图集入口。
+  - [31-qingyun-ui-album-detail.png](screenshots/31-qingyun-ui-album-detail.png)：Camera 详情页统一标题、按数量按钮、全圆筛选 chip、状态图例与圆角缩略图；隔离后端没有这些本地媒体的备份，故最终截图均为蓝色未备份语义，与 1.4 真机验证的绿/蓝混排是不同数据环境。
+  - [32-qingyun-ui-online.png](screenshots/32-qingyun-ui-online.png) 与 [33-qingyun-ui-online-album.png](screenshots/33-qingyun-ui-online-album.png)：在线两列「云边/暮色」花影图集卡、在线详情的三列真实后端缩略图与保存整个图集按钮；实际打开过在线原图预览和本地视频预览，确认深色舞台、底部面板与月金保存按钮可读。在线列表/详情的真实缩略图来自临时后端从上传原文件解码，非 App 本地占位。
+  - [34-qingyun-ui-tasks.png](screenshots/34-qingyun-ui-tasks.png)：任务页白色卡片、淡蓝统计内嵌块、完成 chip、展开明细/查看日志；数据来自模拟器已有任务记录。
+  - [35-qingyun-ui-logs.png](screenshots/35-qingyun-ui-logs.png)：临时后端的两条真实成功 3 项日志，绿色成功数字、分类胶囊、注意提示和卡片阴影；同一段 `LogsScreen` 也实际显示了「令牌无效」错误 Banner/空态，说明错误状态仍清晰。
+  - [36-qingyun-ui-settings.png](screenshots/36-qingyun-ui-settings.png)：设置页新标题、连接状态胶囊、18dp 圆角输入框、新色主按钮、Banner 与白色卡片。
+
+### 14.5 边界
+
+- 本轮是界面表现层重构，不改变包名、Room v2、DataStore 加密、备份任务、在线/保存链路、日志数据源或权限；全部 56 个既有 JVM 测试通过。没有改动 `backEnd/`，因此未重新运行后端 `npm run verify`；仅以仓库已构建后端做隔离数据夹具。
+- 视觉验收在 360dp 宽度的 Android 37 AVD 完成，没有覆盖其它屏幕密度/折叠屏/大字体/横屏全页、厂商 ROM 或真机；字体的中文全字库由 Ma Shan Zheng 自带，缺失字形仍由 Android 回退。在线/日志截图的数据为临时隔离后端生成，并非生产 8787 或用户数据。
+- 风格参考是设计方向，不是像素级临摹：保留了五个 Tab 与全部功能信息，因此不会照搬参考图的误生成文字/错误计数；在无图片或不同系统字体渲染下外观会随内容变化。未实现动态壁纸、视差动画或复杂转场；仅保留系统交互、加载进度与易读状态反馈。
+- 截图在 `docs/screenshots/30`–`36`，设计令牌见 [UI_STYLE.md](UI_STYLE.md)。本轮未推送标签、未创建 GitHub Release，正式发布仍需按 README 的标签流程进行。

@@ -2,6 +2,7 @@ package com.example.image_back.ui.settings
 
 import android.app.DatePickerDialog
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -146,10 +147,11 @@ fun SettingsScreen(
         }
         item {
             Surface(
-                shape = MaterialTheme.shapes.large,
+                shape = RoundedCornerShape(30.dp),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
-                shadowElevation = 0.5.dp,
+                tonalElevation = 0.dp,
+                shadowElevation = 7.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(18.dp)) {
@@ -185,6 +187,7 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = state.host,
                             onValueChange = onHost,
+                            shape = RoundedCornerShape(18.dp),
                             label = { Text("服务器 IP 或域名") },
                             placeholder = { Text("192.168.1.20") },
                             singleLine = true,
@@ -195,6 +198,7 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = state.port,
                             onValueChange = onPort,
+                            shape = RoundedCornerShape(18.dp),
                             label = { Text("端口") },
                             placeholder = { Text("8787") },
                             singleLine = true,
@@ -207,6 +211,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = state.tokenInput,
                         onValueChange = onToken,
+                        shape = RoundedCornerShape(18.dp),
                         label = { Text("访问令牌") },
                         placeholder = {
                             Text(if (state.hasStoredToken) "已安全保存（不回显明文），留空沿用" else "输入管理员生成的单客户端令牌")
@@ -300,10 +305,11 @@ fun SettingsScreen(
 
         item {
             Surface(
-                shape = MaterialTheme.shapes.large,
+                shape = RoundedCornerShape(30.dp),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
-                shadowElevation = 0.5.dp,
+                tonalElevation = 0.dp,
+                shadowElevation = 7.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(18.dp)) {

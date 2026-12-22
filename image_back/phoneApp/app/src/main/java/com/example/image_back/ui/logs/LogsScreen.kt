@@ -1,5 +1,6 @@
 package com.example.image_back.ui.logs
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -83,12 +84,12 @@ fun LogsScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = 18.dp,
+                end = 18.dp,
                 top = 22.dp,
                 bottom = if (state.selectionMode) 120.dp else 34.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(13.dp),
+            verticalArrangement = Arrangement.spacedBy(15.dp),
         ) {
             item {
                 PageHeader(
@@ -335,10 +336,15 @@ private fun LogCard(
                     Modifier
                 },
             ),
-        shape = MaterialTheme.shapes.large,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f) else MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        shadowElevation = 0.5.dp,
+        shape = RoundedCornerShape(30.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 7.dp,
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
     ) {
         Column(Modifier.padding(start = 17.dp, end = 12.dp, top = 14.dp, bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.Top) {
@@ -519,9 +525,9 @@ private fun LogsSelectionBar(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
+        tonalElevation = 0.dp,
         shadowElevation = 14.dp,
     ) {
         if (state.deleting) {
@@ -570,9 +576,9 @@ private fun LogDetailDialog(log: LogEntry, onDismiss: () -> Unit, onRetry: () ->
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).widthIn(max = 520.dp).heightIn(max = 720.dp),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(32.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 4.dp,
+            tonalElevation = 0.dp,
         ) {
             Column(Modifier.padding(horizontal = 22.dp, vertical = 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

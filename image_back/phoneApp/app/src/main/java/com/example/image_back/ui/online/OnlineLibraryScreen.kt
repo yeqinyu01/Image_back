@@ -1,6 +1,7 @@
 package com.example.image_back.ui.online
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -67,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.image_back.data.local.RestoreItemEntity
 import com.example.image_back.data.local.RestoreTaskWithItems
@@ -184,9 +186,9 @@ private fun OnlineAlbumsScreen(
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 34.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 30.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(17.dp),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 PageHeader(
@@ -273,7 +275,7 @@ private fun OnlineAlbumsScreen(
                     Modifier.fillMaxWidth().padding(top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("服务端图集", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    Text("服务端图集", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                     Text(
                         "共 ${state.albums.size} 个 · 下拉可刷新",
                         style = MaterialTheme.typography.labelMedium,
@@ -333,9 +335,9 @@ private fun OnlineAlbumDetailScreen(
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 34.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 34.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 5.dp)) {
@@ -463,19 +465,20 @@ private fun OnlineAlbumCard(album: OnlineAlbum, session: OnlineMediaSession?, on
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
+            .clip(RoundedCornerShape(28.dp))
             .clickable(onClick = onClick)
             .semantics { contentDescription = "在线图集 ${album.name}，${album.availableCount} 项，图片 ${album.imageCount}，视频 ${album.videoCount}" },
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        shadowElevation = 0.5.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)),
     ) {
         Column {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .aspectRatio(1.26f)
+                    .aspectRatio(1.08f)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
@@ -502,23 +505,27 @@ private fun OnlineAlbumCard(album: OnlineAlbum, session: OnlineMediaSession?, on
                     OnlineSourcePill()
                 }
                 Surface(
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(9.dp),
-                    shape = RoundedCornerShape(50),
-                    color = Color.Black.copy(alpha = 0.54f),
+                    modifier = Modifier.align(Alignment.BottomStart).padding(11.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF142333).copy(alpha = 0.56f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                 ) {
                     Text(
                         "${album.availableCount} 项",
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         album.name,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 18.sp,
+                            lineHeight = 24.sp,
+                        ),
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -535,7 +542,7 @@ private fun OnlineAlbumCard(album: OnlineAlbum, session: OnlineMediaSession?, on
                 Icon(
                     Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -558,12 +565,12 @@ private fun OnlineMediaTile(item: OnlineMedia, session: OnlineMediaSession?, onC
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .semantics {
                 contentDescription = "${item.mediaKind.label}：${item.originalName}，${formatBytes(item.sizeBytes)}，点按在线查看"
             },
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -700,10 +707,11 @@ private fun OnlineRestoreCard(
     }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(30.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        shadowElevation = 0.7.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = 7.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

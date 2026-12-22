@@ -1,6 +1,7 @@
 package com.example.image_back.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,7 @@ import com.example.image_back.domain.MediaItem
 import com.example.image_back.domain.MediaKind
 import com.example.image_back.domain.ServerBackupState
 import com.example.image_back.ui.theme.LocalBackupStatusColors
+import com.example.image_back.ui.theme.LocalQingyunColors
 
 @Composable
 fun statusColor(state: ServerBackupState): Color {
@@ -82,12 +84,12 @@ fun StatusPill(
         color = background,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(13.dp), tint = foreground)
+                Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp), tint = foreground)
             }
             Text(
                 text = text,
@@ -112,13 +114,22 @@ fun ToneBanner(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
+        shape = RoundedCornerShape(24.dp),
         color = tone.copy(alpha = 0.095f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
+        Column(Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
             Row(verticalAlignment = Alignment.Top) {
-                Icon(icon, contentDescription = null, tint = tone, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(10.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = tone.copy(alpha = 0.14f),
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(icon, contentDescription = null, tint = tone, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
                     if (!title.isNullOrBlank()) {
                         Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
@@ -136,8 +147,8 @@ fun ToneBanner(
                     Button(
                         onClick = onAction,
                         colors = ButtonDefaults.buttonColors(containerColor = tone, contentColor = Color.White),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                        modifier = Modifier.padding(top = 8.dp).height(36.dp),
                     ) {
                         Text(actionLabel, style = MaterialTheme.typography.labelMedium)
                     }
@@ -159,26 +170,39 @@ fun EmptyState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 40.dp),
+            .padding(horizontal = 24.dp, vertical = 36.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-            modifier = Modifier.size(82.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(38.dp), tint = MaterialTheme.colorScheme.primary)
+        val palette = LocalQingyunColors.current
+        Box(Modifier.size(126.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                drawCircle(palette.accent.copy(alpha = 0.105f), radius = size.minDimension * 0.50f)
+                drawCircle(palette.glow.copy(alpha = 0.42f), radius = size.minDimension * 0.37f)
             }
+            Surface(
+                shape = RoundedCornerShape(30.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 5.dp,
+                modifier = Modifier.size(74.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, modifier = Modifier.size(34.dp), tint = palette.accentDeep)
+                }
+            }
+            QingyunSparkle(
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 17.dp, end = 18.dp).size(18.dp),
+                color = palette.accent,
+            )
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(14.dp))
         Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(7.dp))
         Text(
             message,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(0.92f),
         )
         if (actionLabel != null && onAction != null) {
             Spacer(Modifier.height(20.dp))
@@ -196,8 +220,9 @@ fun SectionCard(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        shadowElevation = 0.5.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Box(Modifier.padding(18.dp)) { content() }
     }
@@ -212,21 +237,30 @@ fun PageHeader(
     trailing: @Composable (RowScope.() -> Unit)? = null,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Column(Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                QingyunSparkle(
+                    modifier = Modifier.size(15.dp),
+                    color = LocalQingyunColors.current.accent,
+                )
+                Spacer(Modifier.width(7.dp))
                 Text(
                     kicker.uppercase(),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                    letterSpacing = MaterialTheme.typography.labelSmall.letterSpacing * 1.5f,
+                    color = MaterialTheme.colorScheme.primary,
+                    letterSpacing = MaterialTheme.typography.labelSmall.letterSpacing * 1.3f,
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(title, style = MaterialTheme.typography.headlineMedium)
             }
             if (trailing != null) trailing()
         }
-        Spacer(Modifier.height(6.dp))
-        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(3.dp))
+        Text(title, style = MaterialTheme.typography.displaySmall)
+        Spacer(Modifier.height(7.dp))
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -237,7 +271,7 @@ fun Dot(color: Color, modifier: Modifier = Modifier, size: Dp = 8.dp) {
 
 @Composable
 fun TypeGlyph(kind: MediaKind, modifier: Modifier = Modifier, tint: Color = Color.White) {
-    Surface(modifier = modifier.size(28.dp), shape = CircleShape, color = Color.Black.copy(alpha = 0.48f)) {
+    Surface(modifier = modifier.size(29.dp), shape = RoundedCornerShape(10.dp), color = Color(0xFF172332).copy(alpha = 0.54f)) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 if (kind == MediaKind.IMAGE) Icons.Rounded.Image else Icons.Rounded.Movie,
@@ -286,7 +320,7 @@ fun MediaThumbnail(
 fun DashedNeutralBox(modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {}

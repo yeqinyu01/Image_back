@@ -1,5 +1,6 @@
 package com.example.image_back.ui.tasks
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -204,10 +205,11 @@ private fun OperationCard(
     }
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(30.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = if (active) 2.dp else 1.dp,
-        shadowElevation = if (active) 1.5.dp else 0.5.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = if (active) 10.dp else 7.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Column(Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.Top) {
@@ -244,24 +246,30 @@ private fun OperationCard(
                 }
             }
             Spacer(Modifier.height(11.dp))
-            FlowRow(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
             ) {
-                SummaryStat("全部", "${progress.total} 项")
-                SummaryStat("已上传", "${progress.uploaded} 项")
-                SummaryStat("已结束", "${progress.ended} 项")
-                SummaryStat(
-                    "已校验",
-                    "${progress.verified} 项",
-                    tint = if (progress.verified > 0) statusColor(ServerBackupState.GREEN) else MaterialTheme.colorScheme.onSurface,
-                )
-                if (progress.validating > 0) {
-                    SummaryStat("校验中", "${progress.validating} 项", tint = MaterialTheme.colorScheme.primary)
-                }
-                if (retryable > 0) {
-                    SummaryStat("有疑惑", "$retryable 项", tint = MaterialTheme.colorScheme.error)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SummaryStat("全部", "${progress.total} 项")
+                    SummaryStat("已上传", "${progress.uploaded} 项")
+                    SummaryStat("已结束", "${progress.ended} 项")
+                    SummaryStat(
+                        "已校验",
+                        "${progress.verified} 项",
+                        tint = if (progress.verified > 0) statusColor(ServerBackupState.GREEN) else MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (progress.validating > 0) {
+                        SummaryStat("校验中", "${progress.validating} 项", tint = MaterialTheme.colorScheme.primary)
+                    }
+                    if (retryable > 0) {
+                        SummaryStat("有疑惑", "$retryable 项", tint = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
             if (local == LocalOperationState.UPLOADING || stopping) {
