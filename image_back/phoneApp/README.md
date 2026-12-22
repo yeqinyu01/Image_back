@@ -7,7 +7,7 @@
 
 > **品牌与图标更新（2026-12-22，1.5 (6)）：** 应用显示名由“照片备份”改为 **轻云图库**，本机图集页标题与上传通知默认标题同步。启动图标改用 [轻云.jpg](../轻云.jpg) 的居中裁切：Android 8+ 使用照片前景、模糊背景和 Android 13+ 单色主题层，旧系统使用圆角方形和圆形切图。包名、数据库、接口和备份数据均未改变；本轮版本验收见[第 13 节](docs/VERIFICATION.md)。
 
-> **界面风格重构（2026-12-22，1.6 (7)）：** 按用户提供的 [ui风格.png](../ui风格.png) 重构整套 Compose 界面：晨空浅蓝渐变、云白圆角卡片、毛笔书法主标题、月形刷新按钮、暖金选中光晕与五 Tab 玻璃底部导航；首页采用全宽精选图集 + 两列图集卡，任务、日志、设置、图集详情、在线图库和预览详情同步统一。字体、色板、形状与共用组件见 [UI 风格说明](docs/UI_STYLE.md)。本轮只改表现层和版本资源，不改变备份、保存、数据库或接口行为；新截图见第 [14 节](docs/VERIFICATION.md)。
+> **界面风格重构（2026-12-22，1.6 (7)）：** 按用户提供的 [ui风格.png](../ui风格.png) 重构整套 Compose 界面：晨空浅蓝渐变、云白圆角卡片、毛笔书法主标题、月形刷新按钮、暖金选中光晕与五 Tab 玻璃底部导航；首页采用全宽精选图集 + 两列图集卡，任务、日志、设置、图集详情、在线图库和预览详情同步统一。字体、色板、形状与共用组件见 [UI 风格说明](docs/UI_STYLE.md)。本轮只改表现层和版本资源，不改变备份、保存、数据库或接口行为；新截图见第 [14 节](docs/VERIFICATION.md)。已发布到 [GitHub Release v1.6-build7](https://github.com/yeqinyu01/Image_back/releases/tag/v1.6-build7)。
 
 - Android：Kotlin 2.2.10、Jetpack Compose、Material 3、minSdk 23、compile/targetSdk 37
 - 本地：Room、DataStore、Android Keystore（AES-256-GCM）
