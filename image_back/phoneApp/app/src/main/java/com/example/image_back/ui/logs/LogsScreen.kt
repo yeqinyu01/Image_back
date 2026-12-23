@@ -94,8 +94,8 @@ fun LogsScreen(
             item {
                 PageHeader(
                     kicker = "ACTIVITY LOG · 操作记录",
-                    title = "备份与保存日志",
-                    subtitle = "每次备份、补齐和保存到手机结束后写一条简明结果：成功数量、有疑惑的原始文件名和其他提示。服务器备份日志与这台手机的保存日志都在这里查看。",
+                    title = "执行日志",
+                    subtitle = "",
                     trailing = {
                         if (state.logs.isNotEmpty() && !state.deleting) {
                             if (state.selectionMode) {
@@ -189,12 +189,6 @@ fun LogsScreen(
                         }
                     }
                 } else {
-                    item {
-                        ToneBanner(
-                            icon = Icons.Rounded.Info,
-                            message = "服务器备份的成功数量只统计全部启用目录均已校验的媒体；保存到手机日志单独标明“保存到手机”，不会计入服务器备份成功数。未完成或未保存的原始文件名和原因列在“有疑惑”。",
-                        )
-                    }
                     if (state.selectionMode) {
                         item {
                             Text(

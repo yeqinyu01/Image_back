@@ -601,6 +601,10 @@ export class AdminService {
     return this.backup.cancelBackfillByAdmin();
   }
 
+  dismissBackfillDoubtful(mediaId: string): BackfillDto {
+    return this.backup.dismissBackfillDoubtful(mediaId);
+  }
+
   getBackfill(): BackfillDto {
     this.backup.tickBackfill(this.clock.now());
     return this.backup.getBackfill();

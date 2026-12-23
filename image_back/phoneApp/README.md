@@ -8,6 +8,12 @@
 > **品牌与图标更新（2026-12-22，1.5 (6)）：** 应用显示名由“照片备份”改为 **轻云图库**，本机图集页标题与上传通知默认标题同步。启动图标改用 [轻云.jpg](../轻云.jpg) 的居中裁切：Android 8+ 使用照片前景、模糊背景和 Android 13+ 单色主题层，旧系统使用圆角方形和圆形切图。包名、数据库、接口和备份数据均未改变；本轮版本验收见[第 13 节](docs/VERIFICATION.md)。
 
 > **界面风格重构（2026-12-22，1.6 (7)）：** 按用户提供的 [ui风格.png](../ui风格.png) 重构整套 Compose 界面：晨空浅蓝渐变、云白圆角卡片、毛笔书法主标题、月形刷新按钮、暖金选中光晕与五 Tab 玻璃底部导航；首页采用全宽精选图集 + 两列图集卡，任务、日志、设置、图集详情、在线图库和预览详情同步统一。字体、色板、形状与共用组件见 [UI 风格说明](docs/UI_STYLE.md)。本轮只改表现层和版本资源，不改变备份、保存、数据库或接口行为；新截图见第 [14 节](docs/VERIFICATION.md)。已发布到 [GitHub Release v1.6-build7](https://github.com/yeqinyu01/Image_back/releases/tag/v1.6-build7)。
+>
+> **2026-12-23 晚补齐时在线图库卡顿修复（后端，不影响 APK）：** App 连接同一 1.7 (8) 包；后端把目录页的资格检查从“整库每文件逐个打开”改为“首选目录真实目录项 + 非链接普通文件”，真正取缩略图/原件仍严格校验单文件。补齐期间 `/health` 平均约从 116 ms 降到 22 ms，生产库目录页服务层耗时约从 600/425 ms 降到 50/39 ms；协议/DTO/错误码未变，详见[验证第 17 节](docs/VERIFICATION.md)及[后端第 13 节](../backEnd/docs/VERIFICATION.md)。
+
+> **旧文件补齐疑惑可删除（2026-12-23 晚，1.8 (9)）：** 在旧文件补齐中逐条列出当前疑惑，点“删除”并确认后持久排除该文件的后续旧文件补齐，不再反复生成相同疑惑；只删补齐待办，不删备份文件、已校验副本或历史日志。状态改为依据当前可处理疑惑，历史结果单独标注“历史”；手机重新上传/重试该文件会恢复以后被补齐的资格。APK 见 [dist/image-back-debug.apk](dist/image-back-debug.apk)，验证见[第 18 节](docs/VERIFICATION.md)。
+
+> **界面逐条精简与在线图片手势（2026-12-23 晚，1.9 (10) 正式版）：** 按用户反馈精简在线图库、图集、任务、日志、设置和旧文件补齐的冗余说明与数量角标；在线图片初次打开保留上下信息，点按图片隐藏全部信息/保存区仅看图，再点恢复；纯图状态左右滑动切换图片（跳过视频），保存按钮跟随当前图片。设置副标题改为用户指定文案；测试连接、备份任务、执行日志和旧文件补齐移除指定说明块。本版本作为正式版发布到 [GitHub Release v1.9-build10](https://github.com/yeqinyu01/Image_back/releases/tag/v1.9-build10)，Release 标题为 **轻云图库**，正式签名 APK 为 [dist/qingyun-gallery-1.9-release.apk](dist/qingyun-gallery-1.9-release.apk)。APK 签名、验证与安装注意见[第 19 节](docs/VERIFICATION.md)及[正式版发布说明](docs/releases/v1.9-build10.md)。
 
 - Android：Kotlin 2.2.10、Jetpack Compose、Material 3、minSdk 23、compile/targetSdk 37
 - 本地：Room、DataStore、Android Keystore（AES-256-GCM）
@@ -23,7 +29,7 @@
 - 分别处理 Android 6～12 存储权限、Android 13 图片/视频权限、Android 14+ 全部授权和“仅选择部分照片/视频”。
   部分授权显示明确提示，只展示当前可见集合，不将未授权项目推断为蓝色或绿色；无权限不能上传。
 - Android 17 / API 37 及以上新增运行时“本地网络”权限（`ACCESS_LOCAL_NETWORK`）：点“测试连接/验证并保存”时若尚未授权，系统会弹出授权请求；拒绝后提示到系统设置开启再重试。旧系统没有此权限，直接按原流程运行。
-- 图集列表、相册封面、图片/视频混排网格；视频有播放标记、时长和真实帧缩略图；缩略图缺失显示类型占位。
+- 图集列表、相册封面、图片/视频混排网格；视频有播放标记、时长和真实帧缩略图；缩略图缺失显示类型占位。本地图集缩略图不再在左上角叠加图片/视频类型小方块，选择态勾选框和上传状态仍保留。
 - 浏览排序遵循 FR-A02：拍摄时间倒序，缺失回退到添加/修改时间；数量选择严格使用 N-07 的创建时间口径。
 - 支持按“全部 / 未备份 / 已备份”筛选；未同步为中性占位，未获服务器确认不变绿。
 
@@ -60,25 +66,26 @@
 
 ### 日志、设置与补齐
 
-- 日志页从后端分页读取永久备份日志，同时读取本机已结束的 `restore_tasks` 保存记录，按显示时间倒序合并为“备份与保存日志”；每张卡只显示三类内容：成功数量、有疑惑的原始文件名 + 一句原因、其他注意提示。服务器日志保持原分页，本机保存日志不需联网也能显示，来源用“照片备份 / 旧文件补齐 / 保存到手机”标签区分。
+- 日志页从后端分页读取永久备份日志，同时读取本机已结束的 `restore_tasks` 保存记录，按显示时间倒序合并为统一的“执行日志”；页面不再显示重复的顶部副标题和服务器/本机统计口径说明块。每张卡仍只显示三类内容：成功数量、有疑惑的原始文件名 + 一句原因、其他注意提示。服务器日志保持原分页，本机保存日志不需联网也能显示，来源用“照片备份 / 旧文件补齐 / 保存到手机”标签区分。
 - 服务器备份的成功数仍只统计全部启用目录已校验；本机保存日志的成功数是 `SAVED + ALREADY_EXISTS`，明确标“项已保存到手机（含已存在）”，提示条另列新保存、已存在、失败/取消数量，不混入服务器备份成功数。进行中/系统暂停的保存仍只在在线图集显示进度卡；到终态后卡片消失，以同一份固定清单和实际结果作为本机日志展示，**不新增 Room 表或数据库版本**（仍为 v2）。
 - 本机保存日志失败/冲突项列出原始文件名和可读原因，有可重试项时卡片/详情提供“重试未完成项”，重试原任务并回到在线图集显示进度。删除本机保存日志会删除对应已终止的 `restore_tasks`/`restore_items` 记录，清理其临时状态，不删除已经写入系统图集的文件，不影响服务器备份状态/日志/副本；服务器日志删除仍只调用日志删除接口。服务器未连接时仍可看、删这些本机保存记录；保存日志保留到手动删除或清除 App 数据，不是服务器永久日志。
 - 服务器日志单条删除、勾选多条批量删除；超过 500 个 ID 自动按 500 分批；混合选择时只把 `server:` 键发给后端、`save:` 键交本机恢复记录删除。每类删除都有明确确认，文案说明“只删日志、不删文件/不改变颜色或副本”。已删除服务器日志不复活（服务器契约要求保留 `log_generated_at`）。
 - 设置页：IPv4/域名 + 端口（也可粘贴 `http://host:port` 或 `host:port`），不接受路径、查询、用户信息、HTTPS、localhost/127 回环、非法端口等。
+- 设置页副标题按用户指定改为“当前仅推荐局域网使用，非局域网出现数据泄露与软件无关”；移除“测试连接/验证并保存”下方两段保存前调用接口与明文/HTTPS 提示，保留 Android 17 本地网络系统授权提示和实际错误/成功 Banner。
 - “测试连接 / 验证并保存”先 `/health`，再以令牌访问需认证的 `GET /settings/backfill`；分开提示地址不可达、认证失败、服务版本不兼容、服务未就绪；验证失败不覆盖原设置。
 - Android 17+ 的本地网络权限授权结果会续接刚才的“测试连接”或“验证并保存”动作；未授权时不会把网络超时误报成令牌错误。
 - 访问令牌输入不回显已保存值；通过 Android Keystore 的 AES-GCM 随机 IV 加密后写 DataStore；`allowBackup=false`；清除连接会清地址和加密令牌，不动服务器数据。
-- 旧文件补齐：开关、年月日时选择（设备本地时区，保存 UTC 毫秒）、待开始/进行中/需处理/已完成（已失效）/已停止等状态；4 秒轮询并在回到页面/手动刷新时更新。
+- 旧文件补齐：保留开关、年月日时选择（设备本地时区，保存 UTC 毫秒）、补齐起点与历史记录；移除“补齐状态 · …”标签块以及“补齐有异常，不会计为成功”提示块。4 秒轮询继续更新；当前可处理疑惑仍逐条展示，每条有“删除”键和二次确认；删除只持久停止旧文件补齐处理该媒体，不删除任何备份文件或历史日志。历史 `lastResult.doubtful` 保留原文并标为历史。服务端补齐设置错误仍由独立错误 Banner 显示。
 - 补齐开关的失效时间会被界面拦截并提示“先修改日期和时间”；同时处理后端 `BACKFILL_TIME_UNCHANGED`。
-- 补齐完成后显示自动失效、最近成功数量/有疑惑数量/时间/提示；补齐由后端执行，App 离线不影响。
+- 补齐完成后在历史卡片保留最近成功数量、当时有疑惑数量、时间和提示（补齐起点如已失效仍标注“已失效”）；补齐由后端执行，App 离线不影响。
 - 复核入口：调用 `POST /media/{id}/verify`，异步轮询最多约 8 秒后刷新当前状态；结果及“复核日志”由后端写入。
 
 ### 在线图库（已与正式后端联调）
 
 - 底部固定五个一级入口：**图集、在线图库、任务、日志、设置**。在线图库只从服务端 DTO 构造内容，不查询 MediaStore 补内容，不要求本地媒体读取权限；本地图集与在线图集返回栈、状态互不覆盖。
-- 在线图集列表显示规范名、可用封面、可查看总项数、图片/视频数、总字节；媒体页三列混合网格，按游标懒加载。只画“在线只读”和加载/不可用状态，不把在线可查看画成本地绿/蓝边框。
+- 在线图库副标题只写“只展示第一个备份文件”，移除顶部“在线只读，不等于全部备齐”说明；在线图集列表显示规范名、可用封面、图片/视频数、总字节，移除封面及列表/详情标题行的重复数量展示；本地首页与本地图集详情也去掉图集数量角标、连接状态旁的“已发现 N 个图集 · M 项媒体”统计和标题下的项数行，保留有实际信息的图片/视频/大小元数据。在线媒体页三列混合网格，按游标懒加载；移除“保存整个图集到手机”下方的说明小字。只画“在线只读”和加载/不可用状态，不把在线可查看画成本地绿/蓝边框。
 - 在线只读接口：`GET /api/v1/library/albums`、`GET /api/v1/library/albums/{albumId}/media`、`GET thumbnail`、`GET/HEAD content`。全部带现有 Bearer 令牌；不把令牌放入图片/视频 URL。缩略图、原图（含放大预览）和视频使用各自认证通道。
-- 图片可双指缩放；视频用 Media3 ExoPlayer + 认证 OkHttp 数据源按 Range 缓冲播放，不预下载整段。缩略图单独有 64 MiB 上限的按服务器基址分区磁盘缓存；原图加载器全局禁用磁盘缓存，视频客户端无 HTTP 缓存。缓存/未完成原图不写入系统图集。
+- 图片初次打开保持顶部图片/专辑信息和底部“保存原文件到手机”；点按图片后上下两块全部隐藏只显示图片，再点一次恢复。进入纯图状态后可左右滑动切换当前已加载/可继续加载的图片（跳过视频，到已加载末尾会请求下一页）；图片加载遇到暂时性错误最多自动重试 2 次；缩放后单指拖动用于查看图片、不会误切页。保存按钮始终对应当前显示的图片。图片可双指缩放；视频用 Media3 ExoPlayer + 认证 OkHttp 数据源按 Range 缓冲播放，不预下载整段。缩略图单独有 64 MiB 上限的按服务器基址分区磁盘缓存；原图加载器全局禁用磁盘缓存，视频客户端无 HTTP 缓存。缓存/未完成原图不写入系统图集。
 - 可点“保存原文件到手机”或“保存整个图集到手机”。确认框显示原名/类型/大小或整本项数、图片/视频构成、总大小及会重新占用空间的说明；保存前按“总字节＋最大单文件临时副本”做容量预检。
 - 保存使用独立本地任务：`restore_tasks` / `restore_items`（Room v2 向前迁移，保留原上传/状态表），不创建服务器 operation 或备份日志。独立 `RestoreForegroundService`（`dataSync`）和“保存到手机”通知渠道（ID 4202），支持后台、通知取消和进程恢复。
 - 下载到 App 私有 staged 原始文件，边写边算 SHA-256；按实际已写长度和 ETag 用 Range/If-Range 续传。只有全部期望字节、大小与 SHA-256 都吻合才交给系统图集发布器；失败/取消清理不可见残片，成功或“已存在”才保留本地文件。
@@ -89,7 +96,7 @@
 
 ## 界面截图
 
-以下前 18 张截图由 Android 37 模拟器真实运行截取（1080×2400，无窗口模式），记录第三阶段功能；其数据来自当时临时本机验收桩，详见[验证记录](docs/VERIFICATION.md)，不属于项目后端。第四阶段连接真实 `../backEnd` 后重新上传 5 项、全部变绿、查看真实日志的截图位于 [backEnd/docs/screenshots](../backEnd/docs/screenshots)（`android37-real-backend-*.png`）。在线图库的 `18-online-*.png`～`23-local-album-after-restore.png` 是最初 1.2 (3) 使用临时契约服务的历史验收图；`24-real-backend-online-grid.png`～`27-real-backend-restored-green.png` 是 1.3 (4) APK 连接真实正式后端、重新解码真实缩略图并保存后的截图。1.4 (5) 真机截图含用户私人图片和相册内容，只在现场核对，**没有提交到仓库或截图目录**。`28-qingyun-app-info.png`、`29-qingyun-app-header.png` 是 1.5 (6) 在 Android 37 模拟器上的图标/应用名和本机图集页标题验收图。`30-qingyun-ui-home.png`～`36-qingyun-ui-settings.png` 是 1.6 (7) 界面重构后的模拟器截图：首页、图集详情、在线图集列表/详情、任务、日志、设置；在线图库数据来自隔离的临时后端和用《轻云》照片生成的验收副本，不涉及用户私人图库。
+以下前 18 张截图由 Android 37 模拟器真实运行截取（1080×2400，无窗口模式），记录第三阶段功能；其数据来自当时临时本机验收桩，详见[验证记录](docs/VERIFICATION.md)，不属于项目后端。第四阶段连接真实 `../backEnd` 后重新上传 5 项、全部变绿、查看真实日志的截图位于 [backEnd/docs/screenshots](../backEnd/docs/screenshots)（`android37-real-backend-*.png`）。在线图库的 `18-online-*.png`～`23-local-album-after-restore.png` 是最初 1.2 (3) 使用临时契约服务的历史验收图；`24-real-backend-online-grid.png`～`27-real-backend-restored-green.png` 是 1.3 (4) APK 连接真实正式后端、重新解码真实缩略图并保存后的截图。1.4 (5) 真机截图含用户私人图片和相册内容，只在现场核对，**没有提交到仓库或截图目录**。`28-qingyun-app-info.png`、`29-qingyun-app-header.png` 是 1.5 (6) 在 Android 37 模拟器上的图标/应用名和本机图集页标题验收图。`30-qingyun-ui-home.png`～`36-qingyun-ui-settings.png` 是 1.6 (7) 界面重构后的模拟器截图：首页、图集详情、在线图集列表/详情、任务、日志、设置；在线图库数据来自隔离的临时后端和用《轻云》照片生成的验收副本，不涉及用户私人图库。`41-qingyun-ui-home-clean.png`～`52-qingyun-ui-local-album-clean.png` 是 1.9 (10) 界面精简后的模拟器验收图（使用隔离临时 Node HTTP 服务与合成图片，含在线预览三态、日志非空态、补齐异常场景、本地图集无类型角标），详见[第 19 节](docs/VERIFICATION.md)。
 
 | | |
 |---|---|
@@ -131,7 +138,7 @@ app/src/main/java/com/example/image_back/
 └── ui/                     Compose 主题、五 Tab、图集/预览/任务/日志/设置
 app/schemas/…/1.json         Room 版本 1 导出 schema
 app/schemas/…/2.json         Room 版本 2 导出 schema（新增 restore_tasks/items）
-app/src/test/…              13 个测试类、56 个 JVM 单元/协议/进度/恢复、游标与保存日志映射测试
+app/src/test/…              14 个测试类、59 个 JVM 单元/协议/进度/恢复、游标、在线预览分页与保存日志映射测试
 docs/                       截图、App 侧 API 约定、验证记录
 ```
 
@@ -163,8 +170,9 @@ cd C:\Apps\DeepSeek\workspace\image_back\phoneApp
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r .\app\build\outputs\apk\debug\app-debug.apk
 ```
 
-- 可安装调试包：[dist/image-back-debug.apk](dist/image-back-debug.apk)（debug 签名，仅验收用；正式发布需打 release 包并由项目方签名）。
-- GitHub 版本发布：先把与标签匹配的 `docs/releases/v<version>-build<versionCode>.md` 和最终 APK 提交到 `main`，再推送标签 `v<version>-build<versionCode>`（例如 `v1.6-build7`）。[`.github/workflows/release-apk.yml`](../../.github/workflows/release-apk.yml) 会校验标签与 `versionName/versionCode`、用仓库的临时 GitHub 令牌创建带版本的 Release 并上传 `dist/image-back-debug.apk`，随后下载回读核对大小/SHA-256 并写入 `release-verified/<tag>` 验证回执标签。`v1.6-build7` 的发布说明见 [docs/releases/v1.6-build7.md](docs/releases/v1.6-build7.md)，历史 `v1.5-build6` / `v1.4-build5` 见 [docs/releases/v1.5-build6.md](docs/releases/v1.5-build6.md) 与 [docs/releases/v1.4-build5.md](docs/releases/v1.4-build5.md)。
+- **正式签名安装包**：[dist/qingyun-gallery-1.9-release.apk](dist/qingyun-gallery-1.9-release.apk)。它由 `assembleRelease` 产物经 `zipalign` 与专用 release 密钥 `apksigner` 签名（v1/v2/v3），公钥证书见 [docs/release-signing-cert.pem](docs/release-signing-cert.pem)。正式包**不能覆盖安装旧 debug 验收包**；请先备份并卸载 debug 包，再安装正式包。私钥和口令不进入仓库，必须离线备份，后续正式版继续用同一密钥。
+- 开发/验收用 debug 包：[dist/image-back-debug.apk](dist/image-back-debug.apk)（debug 签名，仅验收与开发；不要作为正式发布资产）。
+- GitHub 版本发布：正式版运行 `.\gradlew.bat :app:assembleRelease` 后对 unsigned APK 做上述对齐/签名，把 `dist/qingyun-gallery-<version>-release.apk` 与匹配的 `docs/releases/v<version>-build<versionCode>.md` 提交到 `main`，再推送标签 `v<version>-build<versionCode>`（例如 `v1.9-build10`）。[`.github/workflows/release-apk.yml`](../../.github/workflows/release-apk.yml) 校验标签、`versionName/versionCode`、APK 存在及说明中的 SHA-256，用 GitHub Actions 的临时令牌创建 **标题为“轻云图库”** 的最新正式 Release，上传正式签名 APK，随后回读核对附件大小/SHA-256 并写入 `release-verified/<tag>` 回执标签。`v1.9-build10` 的发布说明见 [docs/releases/v1.9-build10.md](docs/releases/v1.9-build10.md)，历史发布说明见 [docs/releases/](docs/releases/)。
 - APK SHA-256 与构建时间见[验证记录](docs/VERIFICATION.md)。
 - 首次启动必须由用户在系统弹窗授予媒体权限；通知权限在首次确认备份时再申请。拒绝通知不阻止媒体权限和前台服务工作，只是系统不显示通知内容。
 - 在“设置”填入已运行后端的局域网 IPv4/域名和端口、管理员生成的单客户端令牌，“验证并保存”。Android 17+ 首次会再弹出“本地网络”权限，要选择允许。当前仅支持局域网 HTTP；跨公网需在上线前部署 HTTPS，不能直接把本版明文通道暴露公网。
@@ -186,6 +194,8 @@ cd C:\Apps\DeepSeek\workspace\image_back\phoneApp
 
 2026-12-22 UI 风格重构（**1.6 (7)**）：按用户提供的风格参考重绘全 App：晨空渐变背景、月起手式刷新、书法字体、首页精选大卡、云白圆角卡片与新底部导航；详见 [UI 风格说明](docs/UI_STYLE.md)。`testDebugUnitTest + assembleDebug + lintDebug` **BUILD SUCCESSFUL，13 个测试套件、56 个 JVM 测试全通过，lint 0 errors / 12 warnings**。最终 APK 覆盖 [dist/image-back-debug.apk](dist/image-back-debug.apk)：**29,215,873 字节，SHA-256 `4196C34D79DE8D881BCAAED9087EDDDAEB79AF9F88E69BC0321CF492B1099780`**。Android 37 模拟器已逐页检查浅色/深色界面、在线图集与日志实数据；详见[验证记录第 14 节](docs/VERIFICATION.md)。
 
+2026-12-23 界面逐条精简与在线图片手势（**1.9 (10) 正式版**）：按用户反馈删除在线图库、图集、任务、执行日志、设置与旧文件补齐的冗余说明和重复数量角标；在线图片点按隐藏/再点恢复上下信息与保存区，纯图状态可左右切图，保存按钮跟随当前图片。`testDebugUnitTest + assembleDebug + lintDebug` **BUILD SUCCESSFUL，14 个测试套件、59 个 JVM 测试全部通过，lint 0 errors / 12 warnings**；后端 `npm.cmd run verify` **13 个测试文件、46 项全部通过**。界面验收使用 1.9 (10) debug 包在 Android 37 模拟器清空数据后连接隔离 Node 验收服务，实际通过点按仅图、左/右滑动换图、恢复第 2 张信息、保存当前图片确认，以及非空日志/补齐异常场景；详见[验证记录第 19 节](docs/VERIFICATION.md)。正式版另行执行 `assembleRelease`（R8/资源优化）、`zipalign` 与专用 release 密钥 `apksigner` 签名，[dist/qingyun-gallery-1.9-release.apk](dist/qingyun-gallery-1.9-release.apk) 为 **8,928,420 字节，SHA-256 `D5D7E2AC861B1702C1450CB9927949D5B1878801A10B0ACEC55201F35D57014F`**，APK v1/v2/v3 验证通过；Android 37 模拟器卸载 debug 包后全新安装正式包并成功启动到“轻云图库”首页。后端本轮未改；未在真机重装正式包。
+
 尚未执行/不在本阶段：
 
 - **真实后端**已在 `../backEnd` 实现；第三阶段截图/暂停等验收所用临时桩不在仓库。第四阶段真实后端联调已完成 App 数量选择 5 项上传、3 目录全部 3/3 校验、真实日志与 Android 17 权限修复，但其他手机端性能/故障场景仍沿用下方边界。
@@ -194,7 +204,7 @@ cd C:\Apps\DeepSeek\workspace\image_back\phoneApp
 - 第三阶段只在模拟器用一个 9 MiB 样例视频做 3 分片（4+4+1 MiB）暂停/恢复与 SHA-256 一致性；第四阶段真实后端用同尺寸 9 MiB 视频由真实 App 上传为 3 片成功、三目录逐字节一致，但该轮没有重新做暂停/弱网注入。更大视频、长时间断网/弱网和真实大相册未做性能测量。
 - 未实现 `Navigation Compose` 依赖；单 Activity 用 Compose 状态切五个一级区域、图集/在线图集详情与预览，返回键/进程重建行为已实现。
 - 未使用 `Paging 3`：MediaStore 元数据在 IO 线程一次查询并按图集分组，Compose 网格仅懒组合可见项；在线目录只按服务端游标懒加载。本地指纹在同步/确认或打开图集发现缺失/变化时按需计算，不阻塞首帧。万项相册真实测量仍需补做。
-- 未配置 release 签名、上架混淆实测、端到端 TLS/证书校验；当前按设计限于局域网 HTTP。
+- 已配置独立 release 签名密钥并完成 1.9 (10) 正式签名；该密钥由项目方本地保管且未进入仓库，遗失后无法为已安装正式版提供同签名升级。尚未上架应用商店、未做端到端 TLS/证书校验；当前按设计限于局域网 HTTP。
 - 后台补齐只按服务器返回状态显示与轮询，App 不在后台常驻等待补齐；补齐调度是后端职责。
 
 ## App 侧接口约定与联调

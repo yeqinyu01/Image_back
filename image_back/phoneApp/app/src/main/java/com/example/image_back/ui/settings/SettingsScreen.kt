@@ -25,12 +25,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -63,11 +63,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.image_back.data.remote.BackfillDto
+import com.example.image_back.data.remote.BackfillDoubtfulDto
 import com.example.image_back.data.remote.LogDto
 import com.example.image_back.ui.components.PageHeader
 import com.example.image_back.ui.components.ToneBanner
-import com.example.image_back.ui.theme.LocalBackupStatusColors
 import com.example.image_back.util.calendarOf
 import com.example.image_back.util.formatDateTime
 import com.example.image_back.util.formatHour
@@ -76,19 +75,6 @@ import java.util.Calendar
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-
-private enum class BackfillKind {
-    ACTIVE,
-    COMPLETE,
-    NEUTRAL,
-    WARNING,
-}
-
-private data class BackfillDisplay(
-    val label: String,
-    val message: String,
-    val kind: BackfillKind,
-)
 
 @Composable
 fun SettingsScreen(
@@ -103,6 +89,7 @@ fun SettingsScreen(
     onPollBackfill: () -> Unit,
     onPickStartTime: (Long) -> Unit,
     onSetBackfill: (Boolean, Long?) -> Unit,
+    onDeleteBackfillDoubtful: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var tokenVisible by rememberSaveable { mutableStateOf(false) }
@@ -111,6 +98,7 @@ fun SettingsScreen(
     var pendingEnable by remember { mutableStateOf(false) }
     var pendingDate by remember { mutableStateOf<Pair<Int, Int>?>(null) } // month (0..11), day
     var pendingYear by remember { mutableStateOf<Int?>(null) }
+    var pendingDeleteDoubt by remember { mutableStateOf<BackfillDoubtfulDto?>(null) }
     val context = LocalContext.current
 
     // Poll only while this tab is composed. Leaving Settings cancels this loop;
@@ -127,6 +115,8 @@ fun SettingsScreen(
     val startAt = state.selectedStartAt
     val backfill = state.backfill
     val saving = state.backfillSaving
+    val deletingDoubt = state.backfillDeletingMediaId
+    val backfillBusy = saving || deletingDoubt != null
 
     fun openPicker(enableAfter: Boolean) {
         pendingEnable = enableAfter
@@ -142,7 +132,7 @@ fun SettingsScreen(
             PageHeader(
                 kicker = "CONNECTION · 连接与补齐",
                 title = "设置",
-                subtitle = "当前只在同一局域网内使用。App 不硬编码服务器地址，也不注册设备；令牌只以加密形式保存在本机。",
+                subtitle = "当前仅推荐局域网使用，非局域网出现数据泄露与软件无关",
             )
         }
         item {
@@ -268,7 +258,7 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    if (state.configuredBaseUrl != null && !state.testing && !state.saving) {
+                    if (state.configuredBaseUrl != null && !state.testing && !state.saving && deletingDoubt == null) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(onClick = { showClearConfirm = true }) {
                                 Text("清除服务器连接", color = MaterialTheme.colorScheme.error)
@@ -279,20 +269,8 @@ fun SettingsScreen(
                         Spacer(Modifier.height(7.dp))
                         ConnectionResultBanner(result)
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "保存前会先调用 /health，再用令牌读取一个需认证的轻量接口。不可达、认证失败和服务版本不兼容会分别提示；验证失败不会覆盖原来可用的设置。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(5.dp))
-                    Text(
-                        "当前仅支持局域网 HTTP。若将来跨公网部署，必须先经 HTTPS 反向代理或 TLS 终止，不能直接使用明文。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     if (Build.VERSION.SDK_INT >= 37) {
-                        Spacer(Modifier.height(5.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(
                             "Android 17 首次测试或保存局域网连接时，系统会询问“本地网络”权限，请选择允许；若曾拒绝，需先在系统设置中为本应用开启本地网络，再回来重试。",
                             style = MaterialTheme.typography.labelSmall,
@@ -327,7 +305,7 @@ fun SettingsScreen(
                         if (backfill != null) {
                             IconButton(
                                 onClick = onRefreshBackfill,
-                                enabled = !state.backfillLoading && !saving,
+                                enabled = !state.backfillLoading && !backfillBusy,
                             ) {
                                 if (state.backfillLoading) {
                                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -355,8 +333,24 @@ fun SettingsScreen(
                         }
                     } else {
                         if (backfill != null) {
-                            val display = backfillDisplay(backfill)
-                            BackfillStatusBlock(display)
+                            if (backfill.doubtful.isNotEmpty()) {
+                                BackfillDoubtfulBlock(
+                                    items = backfill.doubtful,
+                                    deletingMediaId = deletingDoubt,
+                                    onRequestDelete = { issue ->
+                                        if (deletingDoubt == null && !saving) pendingDeleteDoubt = issue
+                                    },
+                                )
+                            }
+                            if (state.backfillDeleteError != null) {
+                                Spacer(Modifier.height(9.dp))
+                                ToneBanner(
+                                    icon = Icons.Rounded.WarningAmber,
+                                    title = "无法删除这条补齐疑惑",
+                                    message = state.backfillDeleteError,
+                                    tone = MaterialTheme.colorScheme.error,
+                                )
+                            }
                             Spacer(Modifier.height(13.dp))
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -374,7 +368,7 @@ fun SettingsScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Switch(
                                     checked = backfill.enabled,
-                                    enabled = !saving && !state.backfillLoading,
+                                    enabled = !backfillBusy && !state.backfillLoading,
                                     onCheckedChange = { wantEnabled ->
                                         if (wantEnabled) {
                                             val picked = startAt
@@ -392,8 +386,8 @@ fun SettingsScreen(
                             }
                             Spacer(Modifier.height(12.dp))
                             Surface(
-                                onClick = { if (!saving) openPicker(enableAfter = false) },
-                                enabled = !saving && !state.backfillLoading,
+                                onClick = { if (!backfillBusy) openPicker(enableAfter = false) },
+                                enabled = !backfillBusy && !state.backfillLoading,
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f),
                                 modifier = Modifier.fillMaxWidth(),
@@ -419,7 +413,7 @@ fun SettingsScreen(
                                         )
                                     }
                                     Text(
-                                        if (saving) "正在保存…" else "修改",
+                                        if (saving) "正在保存…" else if (deletingDoubt != null) "正在删除…" else "修改",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
@@ -492,6 +486,44 @@ fun SettingsScreen(
                 }) { Text("清除连接") }
             },
             dismissButton = { TextButton(onClick = { showClearConfirm = false }) { Text("取消") } },
+        )
+    }
+
+    pendingDeleteDoubt?.let { issue ->
+        AlertDialog(
+            onDismissRequest = { if (deletingDoubt == null) pendingDeleteDoubt = null },
+            icon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
+            title = { Text("删除这条补齐疑惑？") },
+            text = {
+                Column {
+                    Text(
+                        "将删除「${issue.albumName}/${issue.originalName}」的旧文件补齐待办。以后旧文件补齐不会再尝试这个文件，也不会重复生成相同疑惑。",
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "不会删除备份目录、已校验副本或历史日志。以后从手机重新备份或重试这个文件，会自动恢复补齐资格。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteDoubt = null
+                        onDeleteBackfillDoubtful(issue.mediaId)
+                    },
+                    enabled = deletingDoubt == null && !saving,
+                ) {
+                    Text(if (deletingDoubt == issue.mediaId) "正在删除…" else "删除")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteDoubt = null },
+                    enabled = deletingDoubt == null,
+                ) { Text("取消") }
+            },
         )
     }
 
@@ -609,109 +641,66 @@ private fun ConnectionResultBanner(result: ConnectionTest) {
     ToneBanner(icon = icon, title = title, message = result.message, tone = tone)
 }
 
-private fun backfillDisplay(dto: BackfillDto): BackfillDisplay {
-    val plan = dto.plan
-    val state = plan?.state?.uppercase().orEmpty()
-    val attention = plan?.attentionMessage?.takeIf { it.isNotBlank() }
-    val inv = dto.invalidatedStartAt
-    if (dto.enabled) {
-        return when {
-            state == "PAUSED" -> BackfillDisplay(
-                "已暂停 · 需要处理",
-                attention ?: "补齐计划暂停，需管理员处理。已校验副本保留，不会假报完成。",
-                BackfillKind.WARNING,
-            )
-            state == "RUNNING" -> BackfillDisplay(
-                if (attention != null) "进行中 · 需要处理" else "进行中",
-                attention ?: "后端正在把已有媒体复制到缺失的启用目录，并持续重试直到全部校验通过。完成后开关与时间会自动失效。",
-                if (attention != null) BackfillKind.WARNING else BackfillKind.ACTIVE,
-            )
-            state == "COMPLETED" -> BackfillDisplay(
-                "已完成，正在确认自动失效",
-                "服务器已报告完成，正在等待开关与时间自动失效状态刷新。",
-                BackfillKind.ACTIVE,
-            )
-            state == "CANCELLED" -> BackfillDisplay(
-                "正在重新同步计划",
-                "服务器返回的开关与计划状态正在变化，请稍后刷新。",
-                BackfillKind.NEUTRAL,
-            )
-            else -> {
-                val start = dto.startAt
-                val due = start != null && start <= System.currentTimeMillis()
-                BackfillDisplay(
-                    "待开始",
-                    attention ?: if (due) "已到起点，服务器即将开始处理；无需 App 保持在线。"
-                    else "将在 ${start?.let(::formatHour) ?: "服务器设定时间"} 自动开始（设备本地时间）。到点时即使 App 不在线也会由后端执行。",
-                    if (attention != null) BackfillKind.WARNING else BackfillKind.ACTIVE,
-                )
-            }
-        }
-    }
-    return when {
-        state == "COMPLETED" || (inv != null && (state.isBlank() || state == "COMPLETED")) ->
-            BackfillDisplay(
-                "已完成（已失效）",
-                "本轮补齐已完成，开关与时间已自动失效。要再次补齐，必须重新选择日期和时间后再开启；单独再次打开开关不会复用旧时间。",
-                BackfillKind.COMPLETE,
-            )
-        state == "CANCELLED" ->
-            BackfillDisplay(
-                "已停止",
-                "补齐计划已取消，已经校验的副本保留。重新开启时要确认选择的时间没有被标记为已失效。",
-                BackfillKind.NEUTRAL,
-            )
-        state == "RUNNING" || state == "SCHEDULED" ->
-            BackfillDisplay(
-                "未开启",
-                "后端还有计划记录但开关已关闭；关闭后不再补齐旧文件，已有副本保留。",
-                BackfillKind.NEUTRAL,
-            )
-        else -> BackfillDisplay(
-            "未开启",
-            "打开开关并选择起点后，后端会从该时刻起持续补齐旧文件。关闭开关则不补齐；补齐全部完成后开关和时间自动失效。",
-            BackfillKind.NEUTRAL,
-        )
-    }
-}
-
 @Composable
-private fun BackfillStatusBlock(display: BackfillDisplay) {
-    val scheme = MaterialTheme.colorScheme
-    val statusColors = LocalBackupStatusColors.current
-    val tint = when (display.kind) {
-        BackfillKind.ACTIVE -> scheme.primary
-        BackfillKind.COMPLETE -> statusColors.green
-        BackfillKind.NEUTRAL -> scheme.onSurfaceVariant
-        BackfillKind.WARNING -> scheme.error
-    }
-    val icon = when (display.kind) {
-        BackfillKind.ACTIVE -> Icons.Rounded.Sync
-        BackfillKind.COMPLETE -> Icons.Rounded.CheckCircle
-        BackfillKind.NEUTRAL -> Icons.Rounded.Info
-        BackfillKind.WARNING -> Icons.Rounded.WarningAmber
-    }
-    Column {
-        Surface(shape = RoundedCornerShape(50), color = tint.copy(alpha = 0.105f)) {
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(icon, null, tint = tint, modifier = Modifier.size(15.dp))
-                Text("补齐状态 · ${display.label}", style = MaterialTheme.typography.labelMedium, color = tint, fontWeight = FontWeight.SemiBold)
-            }
-        }
-        Spacer(Modifier.height(7.dp))
-        Text(display.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (display.kind == BackfillKind.WARNING) {
-            Spacer(Modifier.height(8.dp))
-            ToneBanner(
-                icon = Icons.Rounded.WarningAmber,
-                title = "补齐受阻，不会假报完成",
-                message = display.message,
-                tone = MaterialTheme.colorScheme.error,
+private fun BackfillDoubtfulBlock(
+    items: List<BackfillDoubtfulDto>,
+    deletingMediaId: String?,
+    onRequestDelete: (BackfillDoubtfulDto) -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.24f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text("待处理疑惑 · ${items.size} 项", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(3.dp))
+            Text(
+                "删除只会把这些文件从后续旧文件补齐中排除，不会删除备份文件或历史日志。重新从手机备份或重试该文件后，会自动恢复补齐资格。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            for (item in items) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(15.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${item.albumName}/${item.originalName}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                item.reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(5.dp))
+                        TextButton(
+                            onClick = { onRequestDelete(item) },
+                            enabled = deletingMediaId == null,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            if (deletingMediaId == item.mediaId) {
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(17.dp))
+                            }
+                            Spacer(Modifier.width(3.dp))
+                            Text(if (deletingMediaId == item.mediaId) "删除中…" else "删除")
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -724,13 +713,21 @@ private fun LastBackfillResult(log: LogDto) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp)) {
-            Text("最近结果", style = MaterialTheme.typography.titleSmall)
+            Text("最近一次补齐记录（历史）", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(3.dp))
             Text(
-                "成功 ${log.successCount} 项 · 有疑惑 ${log.doubtful.size} 项 · ${formatDateTime(log.finalizedAt ?: log.createdAt)}",
+                "成功 ${log.successCount} 项 · 当时有疑惑 ${log.doubtful.size} 项 · ${formatDateTime(log.finalizedAt ?: log.createdAt)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (log.doubtful.isNotEmpty()) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "历史日志保留原文；它只作记录，不会让已删除的疑惑重新进入补齐队列。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (log.notes.isNotEmpty()) {
                 Spacer(Modifier.height(3.dp))
                 Text(

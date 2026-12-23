@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { get as httpGet } from 'node:http';
-import { mkdir, open, readFile, readdir, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, rmdir, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
@@ -76,6 +76,7 @@ function dbFingerprint(env: TestEnv): Record<string, string> {
     'backup_logs',
     'backfill_controls',
     'backfill_plans',
+    'backfill_exclusions',
     'verification_jobs',
   ];
   const result: Record<string, string> = {};
@@ -359,7 +360,7 @@ describe('authenticated read-only online library', () => {
     }
   });
 
-  it('uses only live readable VERIFIED formal files, allows disabled targets, and excludes removed targets and manual files', async () => {
+  it('pins online reads to the first live target, does not fall back to a mirror, allows a disabled primary, and promotes the next target only after removal', async () => {
       const env = await TestEnv.create();
     try {
       const targetA = await env.addTarget('Target A');
@@ -390,33 +391,63 @@ describe('authenticated read-only online library', () => {
       expect(source.rawPayload).toEqual(data);
       expect((await env.client('GET', thumbnailUrl)).statusCode).toBe(200);
 
-      // Remove the formal file on one target. The other VERIFIED replica is
-      // selected before headers, without changing either replica row.
+      // The second target is a backup mirror, not an online read fallback.
+      // Missing bytes in the first target must not silently be served from it.
       await unlink(join(targetA.path, 'Live', 'evidence.jpg'));
-      const fromRemainingTarget = await env.client('GET', contentUrl);
-      expect(fromRemainingTarget.statusCode).toBe(200);
-      expect(fromRemainingTarget.rawPayload).toEqual(data);
+      for (const url of [contentUrl, thumbnailUrl]) {
+        const noMirrorFallback = await env.client('GET', url);
+        expect(noMirrorFallback.statusCode, url).toBe(404);
+        expect(errorOf(noMirrorFallback), url).toMatchObject({
+          code: 'LIBRARY_MEDIA_UNAVAILABLE',
+          retryable: false,
+        });
+      }
+      expect(expectStatus(await env.client('GET', '/api/v1/library/albums'), 200).items).toHaveLength(0);
       expect(
         env.runtime.db
           .prepare('SELECT state FROM replicas WHERE media_id = ? AND target_id = ?')
           .get(mediaId, targetA.id),
       ).toEqual({ state: 'VERIFIED' });
+      expect(await readFile(join(targetB.path, 'Live', 'evidence.jpg'))).toEqual(data);
 
-      // Disabling a target does not remove it from the read pool.
-      expectStatus(await env.admin('PATCH', `/api/v1/admin/targets/${targetB.id}`, { enabled: false }), 200);
+      // Restoration is visible immediately. A disabled target is still the
+      // same first target for reads: enabled only controls backup writes.
+      await writeFile(join(targetA.path, 'Live', 'evidence.jpg'), data);
+      expect((await env.client('GET', contentUrl)).rawPayload).toEqual(data);
+      const offlineA = `${targetA.path}-offline`;
+      await rename(targetA.path, offlineA);
+      try {
+        for (const url of ['/api/v1/library/albums', contentUrl]) {
+          const firstTargetDown = await env.client('GET', url);
+          expect(firstTargetDown.statusCode, url).toBe(503);
+          expect(errorOf(firstTargetDown), url).toMatchObject({
+            code: 'TARGET_UNAVAILABLE',
+            retryable: true,
+          });
+        }
+      } finally {
+        await rename(offlineA, targetA.path);
+      }
+      expectStatus(await env.admin('PATCH', `/api/v1/admin/targets/${targetA.id}`, { enabled: false }), 200);
       const fromDisabledTarget = await env.client('GET', contentUrl);
       expect(fromDisabledTarget.statusCode).toBe(200);
       expect(fromDisabledTarget.rawPayload).toEqual(data);
       expect(expectStatus(await env.client('GET', '/api/v1/library/albums'), 200).items).toHaveLength(1);
 
-      // Once both readable formal sources are gone or excluded, a cached
-      // thumbnail cannot keep the media visible.
-      expectStatus(await env.admin('DELETE', `/api/v1/admin/targets/${targetB.id}`), 200);
+      // Removing the first target promotes the next still-configured target;
+      // the removed target is no longer a candidate.
+      expectStatus(await env.admin('DELETE', `/api/v1/admin/targets/${targetA.id}`), 200);
+      const fromPromotedTarget = await env.client('GET', contentUrl);
+      expect(fromPromotedTarget.statusCode).toBe(200);
+      expect(fromPromotedTarget.rawPayload).toEqual(data);
       expect(
         env.runtime.db
           .prepare('SELECT state FROM replicas WHERE media_id = ? AND target_id = ?')
-          .get(mediaId, targetB.id),
+          .get(mediaId, targetA.id),
       ).toEqual({ state: 'VERIFIED' });
+      // Once the last readable formal source is removed, no cached thumbnail
+      // or file from the removed target can keep the media visible.
+      expectStatus(await env.admin('DELETE', `/api/v1/admin/targets/${targetB.id}`), 200);
       for (const url of [contentUrl, thumbnailUrl]) {
         const unavailable = await env.client('GET', url);
         expect(unavailable.statusCode, url).toBe(404);
@@ -573,6 +604,41 @@ describe('authenticated read-only online library', () => {
       );
       expect(tamperedMedia.statusCode).toBe(404);
       expect(errorOf(tamperedMedia).code).toBe('LIBRARY_MEDIA_UNAVAILABLE');
+    } finally {
+      await env.dispose();
+    }
+  });
+
+  it('lists from live directory entries and hides a verified filename replaced by a non-regular entry', async () => {
+    const env = await TestEnv.create();
+    try {
+      const target = await env.addTarget('Directory Listing');
+      const data = await jpeg({ r: 40, g: 150, b: 90 });
+      await uploadReady(env, [{ originalName: 'entry.jpg', data }], 'Entries');
+      expect(expectStatus(await env.client('GET', '/api/v1/library/albums'), 200).items[0]).toMatchObject({
+        availableCount: 1,
+        imageCount: 1,
+      });
+
+      const formalPath = join(target.path, 'Entries', 'entry.jpg');
+      const preservedPath = join(target.path, 'Entries', 'entry.jpg.preserved');
+      await rename(formalPath, preservedPath);
+      await mkdir(formalPath);
+      try {
+        expect(expectStatus(await env.client('GET', '/api/v1/library/albums'), 200)).toEqual({
+          items: [],
+          nextCursor: null,
+        });
+        const mediaId = env.runtime.db.prepare('SELECT id FROM media').get() as { id: string };
+        expect((await env.client('GET', `/api/v1/library/media/${mediaId.id}/content`)).statusCode).toBe(404);
+      } finally {
+        await rmdir(formalPath);
+        await rename(preservedPath, formalPath);
+      }
+      expect(expectStatus(await env.client('GET', '/api/v1/library/albums'), 200).items[0]).toMatchObject({
+        availableCount: 1,
+        imageCount: 1,
+      });
     } finally {
       await env.dispose();
     }

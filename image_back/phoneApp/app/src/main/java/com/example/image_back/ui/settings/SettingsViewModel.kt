@@ -47,6 +47,8 @@ data class SettingsUiState(
     val backfillLoading: Boolean = false,
     val backfillSaving: Boolean = false,
     val backfillError: String? = null,
+    val backfillDeletingMediaId: String? = null,
+    val backfillDeleteError: String? = null,
     val selectedStartAt: Long? = null,
     val userPickedTime: Boolean = false,
 )
@@ -152,7 +154,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
      */
     fun saveServer() {
         val state = _state.value
-        if (state.testing || state.saving) return
+        if (state.testing || state.saving || state.backfillDeletingMediaId != null) return
         val normalized = when (val result = ServerAddress.normalize(state.host, state.port)) {
             is AddressResult.Invalid -> {
                 _state.update { it.copy(test = ConnectionTest(TestKind.INVALID, result.message)) }
@@ -186,6 +188,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                         configuredBaseUrl = normalized,
                         test = ConnectionTest(TestKind.SUCCESS, "${result.message} · 设置已保存"),
                         backfill = null,
+                        backfillDeleteError = null,
                         selectedStartAt = null,
                         userPickedTime = false,
                     )
@@ -246,7 +249,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun clearServer() {
-        if (_state.value.testing || _state.value.saving) return
+        if (_state.value.testing || _state.value.saving || _state.value.backfillDeletingMediaId != null) return
         viewModelScope.launch {
             backfillJob?.cancel()
             try {
@@ -263,6 +266,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                         backfillError = null,
                         backfillLoading = false,
                         backfillSaving = false,
+                        backfillDeletingMediaId = null,
+                        backfillDeleteError = null,
                         selectedStartAt = null,
                         userPickedTime = false,
                     )
@@ -320,7 +325,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setBackfill(enabled: Boolean, startAt: Long? = _state.value.selectedStartAt) {
         val s = _state.value
-        if (s.backfillSaving) return
+        if (s.backfillSaving || s.backfillDeletingMediaId != null) return
         if (enabled && startAt == null) {
             _state.update { it.copy(backfillError = "请先选择日期和时间") }
             return
@@ -340,7 +345,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 _state.update { it.copy(backfillError = "请先保存服务器连接和访问令牌") }
                 return@launch
             }
-            _state.update { it.copy(backfillSaving = true, backfillError = null) }
+            _state.update { it.copy(backfillSaving = true, backfillError = null, backfillDeleteError = null) }
             try {
                 val dto = api.updateBackfill(
                     profile,
@@ -362,6 +367,53 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(backfillSaving = false, backfillError = e.userMessage()) }
+            }
+        }
+    }
+
+    /**
+     * Delete one actionable old-file-backfill doubt. This excludes only that
+     * media from future backfill; it does not delete backup files or logs.
+     */
+    fun deleteBackfillDoubtful(mediaId: String) {
+        val s = _state.value
+        if (s.testing || s.saving || s.backfillSaving || s.backfillDeletingMediaId != null) return
+        backfillJob?.cancel()
+        backfillJob = viewModelScope.launch {
+            val profile = try {
+                settings.currentProfile()
+            } catch (_: Exception) {
+                null
+            }
+            if (profile == null) {
+                _state.update { it.copy(backfillDeleteError = "请先保存服务器连接和访问令牌") }
+                return@launch
+            }
+            _state.update {
+                it.copy(backfillDeletingMediaId = mediaId, backfillDeleteError = null)
+            }
+            try {
+                val dto = api.deleteBackfillDoubtful(profile, mediaId)
+                _state.update { cur ->
+                    val selected = if (cur.userPickedTime) cur.selectedStartAt
+                    else dto.startAt ?: dto.invalidatedStartAt ?: cur.selectedStartAt
+                    cur.copy(
+                        backfill = dto,
+                        backfillDeletingMediaId = null,
+                        backfillDeleteError = null,
+                        selectedStartAt = selected,
+                    )
+                }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(backfillDeletingMediaId = null) }
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        backfillDeletingMediaId = null,
+                        backfillDeleteError = "删除补齐疑惑失败：${e.userMessage()}",
+                    )
+                }
             }
         }
     }

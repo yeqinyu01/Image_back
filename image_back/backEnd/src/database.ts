@@ -286,6 +286,49 @@ export const MIGRATIONS: Migration[] = [
     `,
     run: migrateAlbumAliasesV2,
   },
+  {
+    version: 3,
+    name: 'claim-queue-covering-index',
+    sql: `
+      -- The replication worker repeatedly resolves active work by media.
+      -- Covering action/operation lets the correlated demand checks read only
+      -- this index instead of probing the operation_items table for every
+      -- pending replica. No backup state or user data changes.
+      CREATE INDEX operation_items_claim
+        ON operation_items(media_id, action, operation_id);
+    `,
+  },
+  {
+    version: 4,
+    name: 'replica-source-lookup-index',
+    sql: `
+      -- Reading the few replicas of one media is a point lookup. Without a
+      -- stable named index SQLite can prefer scanning every VERIFIED replica
+      -- by state; this index keeps source/navigation lookups proportional to
+      -- the at-most-three directories of that media.
+      CREATE INDEX replicas_source_media
+        ON replicas(media_id, target_id, state);
+    `,
+  },
+  {
+    version: 5,
+    name: 'backfill-doubtful-exclusions',
+    sql: `
+      -- A user may have removed one photo from the backup targets on purpose.
+      -- Remember that decision separately from immutable logs and replica
+      -- facts so every later old-file-backfill plan skips that media.
+      CREATE TABLE backfill_exclusions (
+        media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE RESTRICT,
+        album_name TEXT NOT NULL,
+        original_name TEXT NOT NULL,
+        excluded_at INTEGER NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        source_operation_id TEXT NOT NULL REFERENCES operations(id) ON DELETE RESTRICT
+      ) STRICT;
+      CREATE INDEX operation_items_backfill_doubtful
+        ON operation_items(operation_id, state, media_id);
+    `,
+  },
 ];
 
 export function openDatabase(dbPath: string): DatabaseSync {

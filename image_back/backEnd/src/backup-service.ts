@@ -28,6 +28,7 @@ import {
 import { sqlAll, sqlGet, sqlRun, TransactionRunner, type DbParam } from './sql.js';
 import { targetErrorMessage } from './target-fs.js';
 import type {
+  BackfillDoubtfulDto,
   BackfillDto,
   BackfillPlanDto,
   BatchDeleteResultDto,
@@ -229,6 +230,8 @@ export interface VerificationRow {
 export interface ClaimedReplica {
   media_id: string;
   target_id: string;
+  /** Rechecks and active user operations run ahead of library backfill. */
+  work_class: 'foreground' | 'backfill';
   attempts: number;
   recheck_required: number;
   intent_operation_id: string | null;
@@ -295,6 +298,19 @@ export class BackupService {
   readonly uploadMutex = new KeyedMutex();
   readonly fileMutex = new KeyedMutex();
   onWork: (() => void) | undefined;
+  /**
+   * The active backfill's item states are maintained incrementally when a
+   * replica changes. This in-memory key is only an invalidation hint: after a
+   * restart (or a target enable/disable) one full reconciliation rebuilds the
+   * persisted item states from the durable replica table.
+   */
+  private backfillStateKey: string | null = null;
+  /** A replica progressed or failed: refresh completion/attention from persisted state. */
+  private backfillCheckPending = true;
+  /** New media or a lost/revoked replica needs set-based row reconciliation. */
+  private backfillReconcilePending = true;
+  /** Failure details are expensive to aggregate; refresh only when that set changes. */
+  private backfillAttentionDirty = true;
 
   constructor(
     readonly db: DatabaseSync,
@@ -628,6 +644,13 @@ export class BackupService {
       }
     }
 
+    // An explicit normal backup/retry is the user's signal to make this
+    // media eligible for old-file backfill again. A fresh upload is cleared
+    // only after completeUpload has verified its bytes, not when it starts.
+    if (existing && (action === 'reuse' || action === 'noop')) {
+      this.clearBackfillExclusion(existing.id);
+    }
+
     const inserted = sqlRun(
       this.db,
       `INSERT INTO operation_items(operation_id, ordinal, album_name, original_name, media_kind, mime_type,
@@ -856,6 +879,91 @@ export class BackupService {
     return result;
   }
 
+  /**
+   * Recomputes one operation item from the durable replica states. Worker
+   * completions call this for the affected media only, instead of reloading a
+   * whole 10,000-item operation for every finished file.
+   */
+  private refreshOperationItemInTx(
+    item: OperationItemRow,
+    enabled: readonly TargetRow[],
+    replicas: readonly ReplicaRow[],
+    now: number,
+  ): { waiting: boolean; replicating: boolean } {
+    const n = enabled.length;
+    let newState: ItemState = item.state;
+    let hint = item.hint;
+    let errorCode = item.error_code;
+    if (item.action === 'conflict') {
+      newState = 'DOUBTFUL';
+      hint = item.hint ?? '同一图集中已有同名但内容不同的文件，服务器未覆盖。';
+      errorCode = 'NAME_CONTENT_CONFLICT';
+    } else if (item.action === 'noop') {
+      newState = 'NOOP';
+      hint = null;
+      errorCode = null;
+    } else if (item.action === 'upload' && item.state === 'WAITING_UPLOAD') {
+      return { waiting: true, replicating: false };
+    } else if (
+      item.action === 'upload' &&
+      item.state === 'DOUBTFUL' &&
+      item.error_code !== null &&
+      STICKY_UPLOAD_FAILURES.has(item.error_code)
+    ) {
+      // A hash mismatch/conflict/upload-recovery failure is terminal for
+      // this new-object upload. Retrying is a new operation/new session.
+      return { waiting: false, replicating: false };
+    } else if (item.media_id) {
+      const byTarget = new Map(replicas.map((r) => [r.target_id, r]));
+      const activeReps = enabled.map((t) => byTarget.get(t.id)).filter((r): r is ReplicaRow => !!r);
+      const verifiedCount = activeReps.filter((r) => r.state === 'VERIFIED').length;
+      if (n === 0) {
+        newState = 'DOUBTFUL';
+        hint = '当前没有启用的备份目录，无法完成备份；请管理员配置目录后重试。';
+        errorCode = 'NO_ENABLED_TARGETS';
+      } else if (verifiedCount === n) {
+        newState = 'DONE';
+        hint = null;
+        errorCode = null;
+      } else {
+        const failedTerminal = activeReps.filter((r) => r.state === 'FAILED' && r.next_attempt_at === null);
+        if (failedTerminal.length > 0) {
+          newState = 'DOUBTFUL';
+          errorCode = failedTerminal[0]?.last_error_code ?? 'TARGET_IO_ERROR';
+          hint = `仅完成 ${verifiedCount}/${n} 个目录，${failedTerminal[0]?.last_error_message ?? '有目录未完成'}建议稍后重试。`;
+        } else {
+          newState = 'REPLICATING';
+          errorCode = null;
+          const retryingCount = activeReps.filter((r) => r.state === 'FAILED').length;
+          hint = retryingCount > 0 ? `仅完成 ${verifiedCount}/${n} 个目录，有目录暂时未写入，正在自动重试。` : null;
+        }
+      }
+    } else {
+      newState = 'DOUBTFUL';
+      hint = hint ?? '该项尚未建立可复制的媒体记录，请重试任务。';
+      errorCode = errorCode ?? 'INTERNAL_ERROR';
+    }
+    if (newState !== item.state || hint !== item.hint || errorCode !== item.error_code) {
+      sqlRun(
+        this.db,
+        'UPDATE operation_items SET state = ?, hint = ?, error_code = ?, updated_at = ? WHERE id = ?',
+        newState,
+        hint,
+        errorCode,
+        now,
+        item.id,
+      );
+      item.state = newState;
+      item.hint = hint;
+      item.error_code = errorCode;
+      item.updated_at = now;
+    }
+    return {
+      waiting: false,
+      replicating: newState === 'REPLICATING',
+    };
+  }
+
   private refreshOperationInTx(opId: string, now: number): OperationRow {
     let op = this.operationRow(opId);
     if (!op) throw Errors.notFound('操作不存在');
@@ -869,71 +977,14 @@ export class BackupService {
     let anyWaiting = false;
     let anyReplicating = false;
     for (const item of items) {
-      let newState: ItemState = item.state;
-      let hint = item.hint;
-      let errorCode = item.error_code;
-      if (item.action === 'conflict') {
-        newState = 'DOUBTFUL';
-        hint = item.hint ?? '同一图集中已有同名但内容不同的文件，服务器未覆盖。';
-        errorCode = 'NAME_CONTENT_CONFLICT';
-      } else if (item.action === 'noop') {
-        newState = 'NOOP';
-        hint = null;
-        errorCode = null;
-      } else if (item.action === 'upload' && item.state === 'WAITING_UPLOAD') {
-        anyWaiting = true;
-        continue;
-      } else if (
-        item.action === 'upload' &&
-        item.state === 'DOUBTFUL' &&
-        item.error_code !== null &&
-        STICKY_UPLOAD_FAILURES.has(item.error_code)
-      ) {
-        // A hash mismatch/conflict/upload-recovery failure is terminal for
-        // this new-object upload. Retrying is a new operation/new session.
-        continue;
-      } else if (item.media_id) {
-        const byTarget = new Map((replicasByMedia.get(item.media_id) ?? []).map((r) => [r.target_id, r]));
-        const activeReps = enabled.map((t) => byTarget.get(t.id)).filter((r): r is ReplicaRow => !!r);
-        const verifiedCount = activeReps.filter((r) => r.state === 'VERIFIED').length;
-        if (n === 0) {
-          newState = 'DOUBTFUL';
-          hint = '当前没有启用的备份目录，无法完成备份；请管理员配置目录后重试。';
-          errorCode = 'NO_ENABLED_TARGETS';
-        } else if (verifiedCount === n) {
-          newState = 'DONE';
-          hint = null;
-          errorCode = null;
-        } else {
-          const failedTerminal = activeReps.filter((r) => r.state === 'FAILED' && r.next_attempt_at === null);
-          if (failedTerminal.length > 0) {
-            newState = 'DOUBTFUL';
-            errorCode = failedTerminal[0]?.last_error_code ?? 'TARGET_IO_ERROR';
-            hint = `仅完成 ${verifiedCount}/${n} 个目录，${failedTerminal[0]?.last_error_message ?? '有目录未完成'}建议稍后重试。`;
-          } else {
-            newState = 'REPLICATING';
-            errorCode = null;
-            const retryingCount = activeReps.filter((r) => r.state === 'FAILED').length;
-            hint = retryingCount > 0 ? `仅完成 ${verifiedCount}/${n} 个目录，有目录暂时未写入，正在自动重试。` : null;
-          }
-        }
-      } else {
-        newState = 'DOUBTFUL';
-        hint = hint ?? '该项尚未建立可复制的媒体记录，请重试任务。';
-        errorCode = errorCode ?? 'INTERNAL_ERROR';
-      }
-      if (newState === 'REPLICATING') anyReplicating = true;
-      if (newState !== item.state || hint !== item.hint || errorCode !== item.error_code) {
-        sqlRun(
-          this.db,
-          'UPDATE operation_items SET state = ?, hint = ?, error_code = ?, updated_at = ? WHERE id = ?',
-          newState,
-          hint,
-          errorCode,
-          now,
-          item.id,
-        );
-      }
+      const changed = this.refreshOperationItemInTx(
+        item,
+        enabled,
+        replicasByMedia.get(item.media_id ?? '') ?? [],
+        now,
+      );
+      if (changed.waiting) anyWaiting = true;
+      if (changed.replicating) anyReplicating = true;
     }
     if (backfill) {
       if (op.state !== 'RUNNING') {
@@ -972,9 +1023,16 @@ export class BackupService {
   private finalizeOperationInTx(
     op: OperationRow,
     now: number,
-    options: { cancelled: boolean; extraNotes: string[]; cancelledNote?: string },
+    options: {
+      cancelled: boolean;
+      extraNotes: string[];
+      cancelledNote?: string;
+      /** Backfill is settling after ordinary work finished: log failed replicas as exceptions. */
+      finalizedWithExceptions?: boolean;
+    },
   ): OperationRow {
     const enabled = this.enabledTargets();
+    const targetNameById = new Map(enabled.map((target) => [target.id, target.display_name]));
     const items = this.itemRows(op.id);
     const { replicasByMedia, enabledIds } = this.itemReplicaContext(op.id, items, enabled);
     let successCount = 0;
@@ -1023,7 +1081,32 @@ export class BackupService {
       } else {
         if (verifiedEnabled.length > 0) partialCopies++;
         let reason = item.hint;
-        if (!reason) {
+        const failedEnabled = replicas.filter(
+          (replica) => enabledIds.has(replica.target_id) && replica.state === 'FAILED',
+        );
+        if (options.finalizedWithExceptions && failedEnabled.length > 0) {
+          const details = failedEnabled.map((replica) => {
+            const targetName = targetNameById.get(replica.target_id) ?? replica.target_id;
+            const message = (replica.last_error_message ?? targetErrorMessage('TARGET_IO_ERROR')).replace(/。$/, '');
+            return `${targetName}：${message}`;
+          });
+          reason =
+            `图集「${item.album_name}」；已校验 ${verifiedEnabled.length}/${enabled.length} 个目录；` +
+            `未完成目录：${details.join('；')}。`;
+          const errorCode = failedEnabled[0]?.last_error_code ?? 'TARGET_IO_ERROR';
+          sqlRun(
+            this.db,
+            "UPDATE operation_items SET state = 'DOUBTFUL', hint = ?, error_code = ?, updated_at = ? WHERE id = ?",
+            reason,
+            errorCode,
+            now,
+            item.id,
+          );
+          item.state = 'DOUBTFUL';
+          item.hint = reason;
+          item.error_code = errorCode;
+          item.updated_at = now;
+        } else if (!reason) {
           const k = verifiedEnabled.length;
           reason =
             enabled.length > 0
@@ -1045,7 +1128,11 @@ export class BackupService {
       notes.push('本次处理期间相关副本已由其他任务完成校验，本次未新增写入。');
     }
     if (!options.cancelled && doubtful.length > 0) {
-      notes.push(`有 ${doubtful.length} 项未全部校验，可根据原因稍后重试。`);
+      if (options.finalizedWithExceptions) {
+        notes.push(`有 ${doubtful.length} 项补齐异常未完成，已列入“有疑惑”；本轮已结束，不会继续自动重试。`);
+      } else {
+        notes.push(`有 ${doubtful.length} 项未全部校验，可根据原因稍后重试。`);
+      }
     }
     for (const note of options.extraNotes) notes.push(note);
 
@@ -1168,6 +1255,7 @@ export class BackupService {
         if (after.state !== before) changed = true;
       }
     });
+    this.backfillCheckPending = true;
     this.tickBackfill(now);
     if (changed) this.wake();
   }
@@ -1578,6 +1666,7 @@ export class BackupService {
           now,
           uploadId,
         );
+        this.clearBackfillExclusion(media.id);
         sqlRun(
           this.db,
           `UPDATE operation_items SET media_id = ?, state = 'REPLICATING', hint = NULL, error_code = NULL,
@@ -1603,6 +1692,10 @@ export class BackupService {
       }
       this.queueStagingCleanup([upload.operation_id]);
       this.wake();
+      // A new media row may need a backfill item if its normal task does not
+      // finish all targets. Reconcile once, on the next scheduler turn.
+      this.backfillCheckPending = true;
+      this.backfillReconcilePending = true;
       return committed;
     });
   }
@@ -1761,11 +1854,7 @@ export class BackupService {
 
   getBackfill(): BackfillDto {
     const control = this.controlRow();
-    const plan = sqlGet<BackfillPlanRow>(
-      this.db,
-      `SELECT * FROM backfill_plans
-       ORDER BY CASE WHEN state IN ('SCHEDULED','RUNNING') THEN 0 ELSE 1 END, created_at DESC, rowid DESC LIMIT 1`,
-    );
+    const plan = this.latestBackfillPlan();
     const lastLog = sqlGet<LogRow>(
       this.db,
       "SELECT * FROM backup_logs WHERE kind = 'backfill' ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -1777,7 +1866,135 @@ export class BackupService {
       updatedAt: control.updated_at,
       plan: plan ? this.planDto(plan) : null,
       lastResult: lastLog ? this.logDto(lastLog) : null,
+      doubtful: this.currentBackfillDoubtful(plan),
     };
+  }
+
+  private latestBackfillPlan(): BackfillPlanRow | undefined {
+    return sqlGet<BackfillPlanRow>(
+      this.db,
+      `SELECT * FROM backfill_plans
+       ORDER BY CASE WHEN state IN ('SCHEDULED','RUNNING') THEN 0 ELSE 1 END, created_at DESC, rowid DESC LIMIT 1`,
+    );
+  }
+
+  /**
+   * Current unfinished items of the latest plan, not archived log copies.
+   * Once the media is fully verified again (for example after re-upload), an
+   * old plan's item is no longer a live doubt. Excluded media disappear as
+   * soon as the user presses Delete.
+   */
+  private currentBackfillDoubtful(plan: BackfillPlanRow | undefined): BackfillDoubtfulDto[] {
+    if (!plan?.operation_id) return [];
+    return sqlAll<BackfillDoubtfulDto>(
+      this.db,
+      `SELECT oi.media_id AS mediaId, oi.album_name AS albumName, oi.original_name AS originalName,
+              COALESCE(NULLIF(oi.hint, ''), '该项尚未补齐。') AS reason
+       FROM operation_items oi
+       WHERE oi.operation_id = ? AND oi.media_id IS NOT NULL
+         AND oi.action = 'reuse' AND oi.state = 'DOUBTFUL'
+         AND NOT EXISTS (
+           SELECT 1 FROM backfill_exclusions x
+           WHERE x.media_id = oi.media_id
+             AND (x.active = 1 OR x.source_operation_id = oi.operation_id)
+         )
+         AND EXISTS (
+           SELECT 1 FROM backup_targets t
+           WHERE t.enabled = 1 AND t.removed_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM replicas r
+               WHERE r.media_id = oi.media_id AND r.target_id = t.id AND r.state = 'VERIFIED'
+             )
+         )
+       ORDER BY oi.album_name COLLATE NOCASE ASC, oi.original_name COLLATE NOCASE ASC,
+                oi.media_id ASC`,
+      plan.operation_id,
+    );
+  }
+
+  private backfillExcluded(mediaId: string): boolean {
+    return !!sqlGet<{ x: number }>(
+      this.db,
+      'SELECT 1 AS x FROM backfill_exclusions WHERE media_id = ? AND active = 1',
+      mediaId,
+    );
+  }
+
+  private clearBackfillExclusion(mediaId: string): boolean {
+    const changed = sqlRun(
+      this.db,
+      'UPDATE backfill_exclusions SET active = 0 WHERE media_id = ? AND active = 1',
+      mediaId,
+    ).changes > 0;
+    if (changed) {
+      this.backfillCheckPending = true;
+      this.backfillReconcilePending = true;
+    }
+    return changed;
+  }
+
+  /**
+   * Delete one actionable backfill doubt. This does not delete files, verified
+   * replicas or historical logs: it records that subsequent old-file-backfill
+   * plans must never try that media again. A later explicit phone backup /
+   * retry deactivates the exclusion, while the old plan's acknowledgement is
+   * retained so its historical doubt cannot reappear in the live list.
+   */
+  dismissBackfillDoubtful(mediaId: string): BackfillDto {
+    const now = this.now();
+    this.tx.run(() => {
+      const alreadyExcluded = this.backfillExcluded(mediaId);
+      if (!alreadyExcluded) {
+        const plan = this.latestBackfillPlan();
+        const media = this.mediaById(mediaId);
+        const sourceOperationId = plan?.operation_id;
+        const issue = this.currentBackfillDoubtful(plan).find((entry) => entry.mediaId === mediaId);
+        if (!issue || !media || !sourceOperationId) {
+          throw Errors.notFound('这条补齐疑惑不存在或已处理');
+        }
+        sqlRun(
+          this.db,
+          `INSERT INTO backfill_exclusions(media_id, album_name, original_name, excluded_at,
+             active, source_operation_id)
+           VALUES (?, ?, ?, ?, 1, ?)
+           ON CONFLICT(media_id) DO UPDATE SET
+             album_name = excluded.album_name,
+             original_name = excluded.original_name,
+             excluded_at = excluded.excluded_at,
+             active = 1,
+             source_operation_id = excluded.source_operation_id`,
+          mediaId,
+          media.album_name,
+          media.original_name,
+          now,
+          sourceOperationId,
+        );
+        // A running plan must forget the item before its finalizer can turn
+        // it into a fresh doubtful log entry. Terminal operations and all
+        // historical logs stay untouched.
+        for (const activePlan of this.activeBackfillPlans()) {
+          if (!activePlan.operation_id) continue;
+          const removed = sqlRun(
+            this.db,
+            `DELETE FROM operation_items
+             WHERE operation_id = ? AND media_id = ? AND action = 'reuse'`,
+            activePlan.operation_id,
+            mediaId,
+          ).changes;
+          if (removed > 0) this.refreshOperationInTx(activePlan.operation_id, now);
+        }
+        this.diag.info('backfill.doubtful_dismissed', {
+          mediaId,
+          planId: plan?.id ?? null,
+        });
+      }
+      this.backfillCheckPending = true;
+      this.backfillReconcilePending = true;
+      this.backfillAttentionDirty = true;
+    });
+    this.tickBackfill(now);
+    this.wake();
+    return this.getBackfill();
   }
 
   private activeBackfillPlans(): BackfillPlanRow[] {
@@ -1913,102 +2130,141 @@ export class BackupService {
     this.diag.info('backfill.cancelled', { planId: plan.id, stateBefore: 'RUNNING', operationId: plan.operation_id });
   }
 
-  private ensureBackfillReplicaInTx(mediaId: string, targetId: string, opId: string, now: number): void {
-    const r = this.replica(mediaId, targetId);
-    if (!r) {
-      sqlRun(
-        this.db,
-        `INSERT INTO replicas(media_id, target_id, state, attempts, next_attempt_at, intent_operation_id,
-           recheck_required, created_at, updated_at)
-         VALUES (?, ?, 'PENDING', 0, ?, ?, 0, ?, ?)`,
-        mediaId,
-        targetId,
-        now,
-        opId,
-        now,
-        now,
-      );
-      return;
-    }
-    if (r.state === 'VERIFIED') return;
-    if (r.state === 'COPYING') {
-      if (!this.operationIsActive(r.intent_operation_id)) {
-        sqlRun(
-          this.db,
-          'UPDATE replicas SET intent_operation_id = ?, updated_at = ? WHERE media_id = ? AND target_id = ?',
-          opId,
-          now,
-          mediaId,
-          targetId,
-        );
-      }
-      return;
-    }
-    if (r.state === 'PENDING') {
-      if (!this.operationIsActive(r.intent_operation_id) || r.recheck_required === 1) {
-        sqlRun(
-          this.db,
-          `UPDATE replicas SET state = 'PENDING', attempts = 0, next_attempt_at = ?, lease_owner = NULL,
-             lease_until = NULL, last_error_code = NULL, last_error_message = NULL, intent_operation_id = ?,
-             recheck_required = 0, updated_at = ? WHERE media_id = ? AND target_id = ?`,
-          now,
-          opId,
-          now,
-          mediaId,
-          targetId,
-        );
-      }
-      return;
-    }
-    // FAILED: backfill retries indefinitely with capped backoff. An existing
-    // active owner keeps its attribution; an orphan/terminal failure is reset.
-    if (!this.operationIsActive(r.intent_operation_id) || r.next_attempt_at === null || r.recheck_required === 1) {
-      sqlRun(
-        this.db,
-        `UPDATE replicas SET state = 'PENDING', attempts = 0, next_attempt_at = ?, lease_owner = NULL,
-           lease_until = NULL, last_error_code = NULL, last_error_message = NULL, verified_size = NULL,
-           verified_sha256 = NULL, verified_at = NULL, verified_by_operation_id = NULL,
-           intent_operation_id = ?, recheck_required = 0, updated_at = ? WHERE media_id = ? AND target_id = ?`,
-        now,
-        opId,
-        now,
-        mediaId,
-        targetId,
-      );
-    }
+  /**
+   * Split the missing (media, enabled target) pairs into replicas that have
+   * already failed at least one attempt and replicas still waiting/in flight.
+   * A plan may finish with the former as logged exceptions, but only after no
+   * ordinary pending/copying work remains.
+   */
+  private countRemainingForBackfill(): { missing: number; failed: number } {
+    const row = sqlGet<{ missing: number; failed: number }>(
+      this.db,
+      // Per-target counts walk only the covering (target,state) index. The
+      // previous due-index plan materialised every VERIFIED row for each
+      // completed file; this is ~1ms at the same 12k-replica scale.
+      `SELECT (
+         (SELECT COUNT(*) FROM media m
+          WHERE NOT EXISTS (
+            SELECT 1 FROM backfill_exclusions x WHERE x.media_id = m.id AND x.active = 1
+          )) *
+         (SELECT COUNT(*) FROM backup_targets WHERE enabled = 1 AND removed_at IS NULL)
+       ) - COALESCE((
+         SELECT SUM(n) FROM (
+           SELECT COUNT(*) AS n FROM replicas r INDEXED BY replicas_target
+           WHERE r.state = 'VERIFIED'
+             AND NOT EXISTS (
+               SELECT 1 FROM backfill_exclusions x WHERE x.media_id = r.media_id AND x.active = 1
+             )
+             AND r.target_id IN (
+               SELECT id FROM backup_targets WHERE enabled = 1 AND removed_at IS NULL
+             )
+           GROUP BY r.target_id
+         )
+       ), 0) AS missing,
+       (
+         SELECT COUNT(*) FROM replicas r INDEXED BY replicas_target
+         WHERE r.state = 'FAILED' AND r.attempts > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM backfill_exclusions x WHERE x.media_id = r.media_id AND x.active = 1
+           )
+           AND r.target_id IN (
+             SELECT id FROM backup_targets WHERE enabled = 1 AND removed_at IS NULL
+           )
+       ) AS failed`,
+    );
+    return { missing: row?.missing ?? 0, failed: row?.failed ?? 0 };
   }
 
-  private countMissingForBackfill(): number {
-    const row = sqlGet<{ n: number }>(
+  /**
+   * The plan is ending with exceptions, so backoff only for the backfill is no
+   * longer actionable. Leave failures owned by an active normal/retry task
+   * alone; their own retry schedule must keep working.
+   */
+  private stopFailedBackfillRetriesInTx(opId: string, now: number): number {
+    return sqlRun(
       this.db,
-      `SELECT COUNT(*) AS n FROM media m
-       WHERE EXISTS (
-         SELECT 1 FROM backup_targets t
-         WHERE t.enabled = 1 AND t.removed_at IS NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM replicas r WHERE r.media_id = m.id AND r.target_id = t.id AND r.state = 'VERIFIED'
-           )
-       )`,
-    );
-    return row?.n ?? 0;
+      `UPDATE replicas SET next_attempt_at = NULL, updated_at = ?
+       WHERE state = 'FAILED' AND next_attempt_at IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM operation_items oi
+           WHERE oi.operation_id = ? AND oi.media_id = replicas.media_id AND oi.action = 'reuse'
+         )
+         AND EXISTS (
+           SELECT 1 FROM backup_targets t
+           WHERE t.id = replicas.target_id AND t.enabled = 1 AND t.removed_at IS NULL
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM operation_items oi
+           JOIN operations o ON o.id = oi.operation_id
+           WHERE oi.media_id = replicas.media_id AND o.state IN ('OPEN','RUNNING')
+             AND o.kind <> 'backfill' AND oi.action IN ('upload','reuse')
+         )`,
+      now,
+      opId,
+    ).changes;
   }
 
   private deriveBackfillAttention(plan: BackfillPlanRow, enabled: TargetRow[]): string | null {
     if (enabled.length === 0) return '当前没有启用的备份目录，补齐无法继续；请先启用目录或关闭补齐。';
     if (!plan.operation_id) return null;
     const ids = new Set(enabled.map((t) => t.id));
-    const failed = sqlAll<ReplicaRow & { display_name: string }>(
+    const failed = sqlAll<
+      ReplicaRow & { display_name: string; album_name: string; original_name: string }
+    >(
       this.db,
-      `SELECT r.*, t.display_name FROM replicas r
+      `SELECT r.*, t.display_name, m.album_name, m.original_name FROM replicas r
        JOIN operation_items oi ON oi.media_id = r.media_id AND oi.operation_id = ?
+       JOIN media m ON m.id = r.media_id
        JOIN backup_targets t ON t.id = r.target_id
-       WHERE r.state = 'FAILED' AND r.next_attempt_at IS NOT NULL`,
+       WHERE r.state <> 'VERIFIED' AND r.attempts > 0 AND r.last_error_code IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM backfill_exclusions x WHERE x.media_id = r.media_id AND x.active = 1
+         )
+       ORDER BY m.album_name COLLATE NOCASE ASC, m.original_name COLLATE NOCASE ASC, m.id ASC,
+                t.created_at ASC, t.id ASC`,
       plan.operation_id,
     ).filter((r) => ids.has(r.target_id));
     if (failed.length === 0) return null;
-    const first = failed[0]!;
-    const message = first.last_error_message ?? targetErrorMessage('TARGET_IO_ERROR');
-    return `有 ${failed.length} 个目录副本暂未完成：${message.replace(/。$/, '')}。系统会继续重试，请管理员检查备份目录。`;
+    // Operators need the actual file names, not only a failure count. Include
+    // replicas currently retrying too (attempts > 0), so the list stays stable
+    // while a failed row cycles through PENDING/COPYING instead of reporting
+    // only whichever retry happened to be FAILED at that instant. Group
+    // replica failures by media; targets sharing a reason stay on one line.
+    // The cap keeps one offline directory with thousands of files from
+    // producing a multi-megabyte attentionMessage/UI bubble.
+    const MAX_LISTED_FILES = 8;
+    const files = new Map<
+      string,
+      {
+        label: string;
+        reasons: Map<string, string[]>;
+      }
+    >();
+    for (const r of failed) {
+      const key = `${r.album_name}\u0000${r.original_name}\u0000${r.media_id}`;
+      let entry = files.get(key);
+      if (!entry) {
+        entry = { label: `${r.album_name}/${r.original_name}`, reasons: new Map() };
+        files.set(key, entry);
+      }
+      const reason = (r.last_error_message ?? targetErrorMessage('TARGET_IO_ERROR')).replace(/。$/, '');
+      const targets = entry.reasons.get(reason);
+      if (targets) targets.push(r.display_name);
+      else entry.reasons.set(reason, [r.display_name]);
+    }
+    const listed = [...files.values()].slice(0, MAX_LISTED_FILES).map((entry) => {
+      const details = [...entry.reasons.entries()]
+        .map(([reason, targets]) => `${targets.join('、')}：${reason}`)
+        .join('；');
+      return `• 「${entry.label}」→ ${details}`;
+    });
+    const remaining = files.size - MAX_LISTED_FILES;
+    if (remaining > 0) listed.push(`• 另有 ${remaining} 个文件未逐一列出`);
+    return [
+      `有 ${failed.length} 个目录副本暂未完成，涉及 ${files.size} 个文件：`,
+      ...listed,
+      '系统会继续重试，请管理员检查备份目录或重新上传缺失的原文件。',
+    ].join('\n');
   }
 
   /**
@@ -2017,7 +2273,6 @@ export class BackupService {
    * plan is based solely on persisted UTC start_at and the injected clock.
    */
   tickBackfill(now = this.now()): void {
-    const settings = this.settings();
     let work = false;
     this.tx.run(() => {
       const control = this.controlRow();
@@ -2078,18 +2333,126 @@ export class BackupService {
           );
           continue;
         }
-        this.scanBackfillPlanInTx(current, now, settings);
-        work = true;
+        if (this.scanBackfillPlanInTx(current, now)) work = true;
       }
     });
     if (work) this.wake();
   }
 
-  private scanBackfillPlanInTx(plan: BackfillPlanRow, now: number, settings: RuntimeSettings): void {
+  /**
+   * Inserts missing operation items/replica rows with set-based SQL. Item
+   * states are normally maintained by replica events; a full item scan is
+   * only needed when the plan, its enabled-target set, or a replica's state
+   * changed outside the worker callbacks (startup recovery, directory config).
+   */
+  private ensureBackfillReplicasForPlanInTx(opId: string, now: number): number {
+    let changed = 0;
+    // Missing rows: the expensive part of the old tick did one SELECT per
+    // (item, target) and repeated it four times a second. These joins make
+    // the steady state a handful of pure SQLite operations with no row
+    // allocations in JavaScript and no writes when nothing is missing.
+    changed += sqlRun(
+      this.db,
+      `INSERT INTO replicas(media_id, target_id, state, attempts, next_attempt_at,
+         intent_operation_id, recheck_required, created_at, updated_at)
+       SELECT oi.media_id, t.id, 'PENDING', 0, ?, ?, 0, ?, ?
+       FROM operation_items oi
+       JOIN backup_targets t ON t.enabled = 1 AND t.removed_at IS NULL
+       WHERE oi.operation_id = ? AND oi.media_id IS NOT NULL AND oi.action = 'reuse'
+         AND NOT EXISTS (
+           SELECT 1 FROM backfill_exclusions x WHERE x.media_id = oi.media_id AND x.active = 1
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM replicas r WHERE r.media_id = oi.media_id AND r.target_id = t.id
+         )`,
+      now,
+      opId,
+      now,
+      now,
+      opId,
+    ).changes;
+    const planItem = `EXISTS (
+      SELECT 1 FROM operation_items oi
+      WHERE oi.operation_id = ? AND oi.media_id = replicas.media_id AND oi.action = 'reuse'
+    )`;
+    const enabledTarget = `EXISTS (
+      SELECT 1 FROM backup_targets t
+      WHERE t.id = replicas.target_id AND t.enabled = 1 AND t.removed_at IS NULL
+    )`;
+    // A worker lease left by a non-active operation can be adopted by this
+    // active backfill, matching the previous per-row ensure semantics.
+    changed += sqlRun(
+      this.db,
+      `UPDATE replicas SET intent_operation_id = ?, updated_at = ?
+       WHERE state = 'COPYING' AND ${planItem} AND ${enabledTarget}
+         AND NOT EXISTS (
+           SELECT 1 FROM backfill_exclusions x WHERE x.media_id = replicas.media_id AND x.active = 1
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM operations o
+           WHERE o.id = replicas.intent_operation_id AND o.state IN ('OPEN','RUNNING')
+         )`,
+      opId,
+      now,
+      opId,
+    ).changes;
+    changed += sqlRun(
+      this.db,
+      `UPDATE replicas SET state = 'PENDING', attempts = 0, next_attempt_at = ?, lease_owner = NULL,
+         lease_until = NULL, last_error_code = NULL, last_error_message = NULL, intent_operation_id = ?,
+         recheck_required = 0, updated_at = ?
+       WHERE state = 'PENDING' AND ${planItem} AND ${enabledTarget}
+         AND NOT EXISTS (
+           SELECT 1 FROM backfill_exclusions x WHERE x.media_id = replicas.media_id AND x.active = 1
+         )
+         AND (
+           recheck_required = 1 OR NOT EXISTS (
+             SELECT 1 FROM operations o
+             WHERE o.id = replicas.intent_operation_id AND o.state IN ('OPEN','RUNNING')
+           )
+         )`,
+      now,
+      opId,
+      now,
+      opId,
+    ).changes;
+    changed += sqlRun(
+      this.db,
+      `UPDATE replicas SET state = 'PENDING', attempts = 0, next_attempt_at = ?, lease_owner = NULL,
+         lease_until = NULL, last_error_code = NULL, last_error_message = NULL, verified_size = NULL,
+         verified_sha256 = NULL, verified_at = NULL, verified_by_operation_id = NULL,
+         intent_operation_id = ?, recheck_required = 0, updated_at = ?
+       WHERE state = 'FAILED' AND ${planItem} AND ${enabledTarget}
+         AND NOT EXISTS (
+           SELECT 1 FROM backfill_exclusions x WHERE x.media_id = replicas.media_id AND x.active = 1
+         )
+         AND (
+           next_attempt_at IS NULL OR recheck_required = 1 OR NOT EXISTS (
+             SELECT 1 FROM operations o
+             WHERE o.id = replicas.intent_operation_id AND o.state IN ('OPEN','RUNNING')
+           )
+         )`,
+      now,
+      opId,
+      now,
+      opId,
+    ).changes;
+    return changed;
+  }
+
+  /** Returns true only when state changed and a replication wake-up is useful. */
+  private scanBackfillPlanInTx(plan: BackfillPlanRow, now: number): boolean {
     const opId = plan.operation_id!;
     const enabled = this.enabledTargets();
+    const stateKey = `${opId}\u0000${enabled.map((t) => t.id).join('\u0000')}`;
+    const configurationChanged = this.backfillStateKey !== stateKey;
+    const reconcile = this.backfillReconcilePending || configurationChanged;
+    if (!this.backfillCheckPending && !reconcile) return false;
     if (enabled.length === 0) {
-      this.refreshOperationInTx(opId, now);
+      if (configurationChanged) {
+        this.refreshOperationInTx(opId, now);
+        this.backfillStateKey = stateKey;
+      }
       const message = '当前没有启用的备份目录，补齐无法继续；请先启用目录或关闭补齐。';
       if (plan.attention_message !== message) {
         sqlRun(
@@ -2100,72 +2463,91 @@ export class BackupService {
           plan.id,
         );
       }
-      return;
+      this.backfillCheckPending = false;
+      this.backfillReconcilePending = false;
+      return false;
     }
-    const unrepresented = sqlAll<MediaRow>(
-      this.db,
-      `SELECT m.* FROM media m
-       WHERE EXISTS (
-         SELECT 1 FROM backup_targets t
-         WHERE t.enabled = 1 AND t.removed_at IS NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM replicas r WHERE r.media_id = m.id AND r.target_id = t.id AND r.state = 'VERIFIED'
-           )
-       )
-       AND NOT EXISTS (SELECT 1 FROM operation_items oi WHERE oi.operation_id = ? AND oi.media_id = m.id)
-       ORDER BY m.created_at ASC, m.id ASC`,
-      opId,
-    );
-    const maxOrdinal = sqlGet<{ max_ord: number | null }>(
-      this.db,
-      'SELECT MAX(ordinal) AS max_ord FROM operation_items WHERE operation_id = ?',
-      opId,
-    );
-    let ordinal = (maxOrdinal?.max_ord ?? -1) + 1;
-    for (const media of unrepresented) {
-      sqlRun(
+    let unrepresented: MediaRow[] = [];
+    let replicaRowsChanged = 0;
+    if (reconcile) {
+      // Reconciling can reset an earlier FAILED row to PENDING and clear its
+      // error, so the operator-facing failure list must be rebuilt once here.
+      this.backfillAttentionDirty = true;
+      // Only startup, a new plan, new media, or changed directory/retry state
+      // needs this full pass. Ordinary verified/failed events are incremental.
+      unrepresented = sqlAll<MediaRow>(
         this.db,
-        `INSERT INTO operation_items(operation_id, ordinal, album_name, original_name, media_kind, mime_type,
-           size_bytes, sha256, date_added, date_modified, media_id, action, state, hint, error_code,
-           created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reuse', 'REPLICATING', NULL, NULL, ?, ?)`,
+        `SELECT m.* FROM media m
+         WHERE EXISTS (
+           SELECT 1 FROM backup_targets t
+           WHERE t.enabled = 1 AND t.removed_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM replicas r WHERE r.media_id = m.id AND r.target_id = t.id AND r.state = 'VERIFIED'
+          )
+         )
+         AND NOT EXISTS (SELECT 1 FROM operation_items oi WHERE oi.operation_id = ? AND oi.media_id = m.id)
+         AND NOT EXISTS (SELECT 1 FROM backfill_exclusions x WHERE x.media_id = m.id AND x.active = 1)
+         ORDER BY m.created_at ASC, m.id ASC`,
         opId,
-        ordinal++,
-        media.album_name,
-        media.original_name,
-        media.media_kind,
-        media.mime_type,
-        media.size_bytes,
-        media.sha256,
-        media.created_at,
-        media.updated_at,
-        media.id,
-        now,
-        now,
       );
-      for (const target of enabled) this.ensureBackfillReplicaInTx(media.id, target.id, opId, now);
+      const maxOrdinal = sqlGet<{ max_ord: number | null }>(
+        this.db,
+        'SELECT MAX(ordinal) AS max_ord FROM operation_items WHERE operation_id = ?',
+        opId,
+      );
+      let ordinal = (maxOrdinal?.max_ord ?? -1) + 1;
+      for (const media of unrepresented) {
+        sqlRun(
+          this.db,
+          `INSERT INTO operation_items(operation_id, ordinal, album_name, original_name, media_kind, mime_type,
+             size_bytes, sha256, date_added, date_modified, media_id, action, state, hint, error_code,
+             created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reuse', 'REPLICATING', NULL, NULL, ?, ?)`,
+          opId,
+          ordinal++,
+          media.album_name,
+          media.original_name,
+          media.media_kind,
+          media.mime_type,
+          media.size_bytes,
+          media.sha256,
+          media.created_at,
+          media.updated_at,
+          media.id,
+          now,
+          now,
+        );
+      }
+      replicaRowsChanged = this.ensureBackfillReplicasForPlanInTx(opId, now);
+      if (unrepresented.length > 0 || replicaRowsChanged > 0 || configurationChanged) {
+        this.refreshOperationInTx(opId, now);
+      }
+      this.backfillStateKey = stateKey;
     }
-    // Already represented media may have a newly (re)enabled target.
-    for (const item of this.itemRows(opId)) {
-      if (!item.media_id) continue;
-      for (const target of enabled) this.ensureBackfillReplicaInTx(item.media_id, target.id, opId, now);
-    }
-    this.refreshOperationInTx(opId, now);
-    const missing = this.countMissingForBackfill();
+    const remaining = this.countRemainingForBackfill();
+    const onlyFailedRemain =
+      remaining.missing > 0 && remaining.failed === remaining.missing;
     const refreshedPlan = sqlGet<BackfillPlanRow>(
       this.db,
       'SELECT * FROM backfill_plans WHERE id = ?',
       plan.id,
     )!;
     const operation = this.operationRow(opId)!;
-    if (missing === 0 && !TERMINAL_STATES.has(operation.state)) {
+    if ((remaining.missing === 0 || onlyFailedRemain) && !TERMINAL_STATES.has(operation.state)) {
       const hasItems = this.itemRows(opId).length > 0;
+      if (onlyFailedRemain) this.stopFailedBackfillRetriesInTx(opId, now);
       this.finalizeOperationInTx(operation, now, {
         cancelled: false,
-        extraNotes: [
-          ...(hasItems ? [] : ['本轮没有需要补齐的旧文件。']),
-          '旧文件补齐已完成，开关和时间已失效；已校验副本保留。',
-        ],
+        finalizedWithExceptions: onlyFailedRemain,
+        extraNotes: onlyFailedRemain
+          ? [
+              `有 ${remaining.failed} 个异常目录副本未能补齐，本轮已停止自动重试并记入日志；已校验副本保留。`,
+              '补齐开关和本轮时间已失效；排查异常后可重新选择起点，再开启一轮补齐。',
+            ]
+          : [
+              ...(hasItems ? [] : ['本轮没有需要补齐的旧文件。']),
+              '旧文件补齐已完成，开关和时间已失效；已校验副本保留。',
+            ],
       });
       sqlRun(
         this.db,
@@ -2183,20 +2565,33 @@ export class BackupService {
         now,
       );
       this.queueStagingCleanup([opId]);
-      this.diag.info('backfill.completed', { planId: plan.id, operationId: opId, startAt: plan.start_at });
-      void settings;
-      return;
+      this.diag.info('backfill.completed', {
+        planId: plan.id,
+        operationId: opId,
+        startAt: plan.start_at,
+        withExceptions: onlyFailedRemain,
+        failedReplicas: onlyFailedRemain ? remaining.failed : 0,
+      });
+      this.backfillCheckPending = false;
+      this.backfillReconcilePending = false;
+      return false;
     }
-    const attention = this.deriveBackfillAttention(refreshedPlan, enabled);
-    if (attention !== refreshedPlan.attention_message) {
-      sqlRun(
-        this.db,
-        'UPDATE backfill_plans SET attention_message = ?, updated_at = ? WHERE id = ?',
-        attention,
-        now,
-        plan.id,
-      );
+    if (this.backfillAttentionDirty) {
+      const attention = this.deriveBackfillAttention(refreshedPlan, enabled);
+      if (attention !== refreshedPlan.attention_message) {
+        sqlRun(
+          this.db,
+          'UPDATE backfill_plans SET attention_message = ?, updated_at = ? WHERE id = ?',
+          attention,
+          now,
+          plan.id,
+        );
+      }
+      this.backfillAttentionDirty = false;
     }
+    this.backfillCheckPending = false;
+    this.backfillReconcilePending = false;
+    return true;
   }
 
   // ---------------------------------------------------------------------
@@ -2258,7 +2653,7 @@ export class BackupService {
     );
   }
 
-  /** Refresh every nonterminal normal operation waiting on this media. */
+  /** Refresh every nonterminal operation waiting on this media (incremental for a backfill). */
   private refreshActiveOperationsForMediaInTx(mediaId: string, now: number): void {
     const ops = sqlAll<{ operation_id: string }>(
       this.db,
@@ -2269,7 +2664,27 @@ export class BackupService {
     );
     for (const row of ops) {
       const op = this.operationRow(row.operation_id);
-      if (op && !TERMINAL_STATES.has(op.state)) this.refreshOperationInTx(op.id, now);
+      if (!op || TERMINAL_STATES.has(op.state)) continue;
+      if (op.kind !== 'backfill') {
+        this.refreshOperationInTx(op.id, now);
+        continue;
+      }
+      // A backfill can contain the whole library. Update only the item for
+      // the media that just changed; a full refresh here was O(library size)
+      // for every copied file and could monopolise the event loop.
+      const item = sqlGet<OperationItemRow>(
+        this.db,
+        "SELECT * FROM operation_items WHERE operation_id = ? AND media_id = ? AND action = 'reuse' LIMIT 1",
+        op.id,
+        mediaId,
+      );
+      if (!item) continue;
+      const replicas = sqlAll<ReplicaRow>(
+        this.db,
+        'SELECT * FROM replicas WHERE media_id = ?',
+        mediaId,
+      );
+      this.refreshOperationItemInTx(item, this.enabledTargets(), replicas, now);
     }
   }
 
@@ -2399,6 +2814,8 @@ export class BackupService {
       return { dto: this.getVerification(jobId), mediaId: media.id };
     });
     if (result.dto.state === 'COMPLETED') {
+      this.backfillCheckPending = true;
+      this.backfillReconcilePending = true;
       this.tickBackfill(now);
       this.wake();
     }
@@ -2409,15 +2826,62 @@ export class BackupService {
   // Replication worker protocol: claim, finish, abort, revoke sources
   // ---------------------------------------------------------------------
 
-  claimNextReplica(blockedMediaIds: string[], leaseMs = 30 * 60 * 1000, now = this.now()): ClaimedReplica | null {
+  claimNextReplica(
+    blockedMediaIds: string[],
+    leaseMs = 30 * 60 * 1000,
+    now = this.now(),
+    workClass: 'any' | 'foreground' | 'backfill' = 'any',
+    foregroundAlreadyMissed = false,
+  ): ClaimedReplica | null {
     return this.tx.run(() => {
       const blockedClause =
         blockedMediaIds.length > 0
           ? `AND r.media_id NOT IN (${blockedMediaIds.map(() => '?').join(',')})`
           : '';
+      const normalDemand = `EXISTS (
+        SELECT 1 FROM operation_items oi
+        JOIN operations o ON o.id = oi.operation_id
+        WHERE oi.media_id = r.media_id AND o.state IN ('OPEN','RUNNING')
+          AND o.kind <> 'backfill' AND oi.action IN ('upload','reuse')
+      )`;
+      // The worker checks foreground first at the same instant. If that found
+      // nothing, every due candidate left for this call belongs to backfill;
+      // skipping the repeated correlated normal-demand checks and priority
+      // CASE makes taking the next old file ~3x cheaper. The public direct
+      // 'backfill' path keeps the strict exclusion because callers may not
+      // have performed the foreground pass.
+      const assumeNoForeground = workClass === 'backfill' && foregroundAlreadyMissed;
+      const workClassClause = assumeNoForeground
+        ? `AND r.recheck_required = 0
+           AND NOT EXISTS (
+             SELECT 1 FROM backfill_exclusions x WHERE x.media_id = r.media_id AND x.active = 1
+           )
+           AND EXISTS (
+             SELECT 1 FROM operation_items oi
+             JOIN operations o ON o.id = oi.operation_id
+             WHERE oi.media_id = r.media_id AND o.state IN ('OPEN','RUNNING')
+               AND o.kind = 'backfill' AND oi.action = 'reuse'
+           )`
+        : workClass === 'foreground'
+          ? `AND (r.recheck_required = 1 OR ${normalDemand})`
+          : workClass === 'backfill'
+            ? `AND r.recheck_required = 0 AND NOT ${normalDemand}
+               AND NOT EXISTS (
+                 SELECT 1 FROM backfill_exclusions x WHERE x.media_id = r.media_id AND x.active = 1
+               )
+               AND EXISTS (
+                 SELECT 1 FROM operation_items oi
+                 JOIN operations o ON o.id = oi.operation_id
+                 WHERE oi.media_id = r.media_id AND o.state IN ('OPEN','RUNNING')
+                   AND o.kind = 'backfill' AND oi.action = 'reuse'
+               )`
+            : '';
       const row = sqlGet<Omit<ClaimedReplica, 'lease_owner' | 'attempts'> & { attempts: number }>(
         this.db,
         `SELECT r.media_id, r.target_id, r.attempts, r.recheck_required, r.intent_operation_id,
+                ${assumeNoForeground
+                  ? "'backfill' AS work_class"
+                  : `CASE WHEN r.recheck_required = 1 OR ${normalDemand} THEN 'foreground' ELSE 'backfill' END AS work_class`},
                 m.album_name, m.original_name, m.media_kind, m.mime_type, m.size_bytes, m.sha256,
                 m.source_upload_id, t.display_name AS target_display_name,
                 t.canonical_path AS target_canonical_path
@@ -2430,6 +2894,7 @@ export class BackupService {
              OR (r.state = 'FAILED' AND r.next_attempt_at IS NOT NULL AND r.next_attempt_at <= ?)
            )
            ${blockedClause}
+           ${workClassClause}
            AND (
              r.recheck_required = 1
              OR EXISTS (
@@ -2438,8 +2903,9 @@ export class BackupService {
                WHERE oi.media_id = r.media_id AND o.state IN ('OPEN','RUNNING')
                  AND oi.action IN ('upload','reuse')
              )
-           )
-         ORDER BY COALESCE(r.next_attempt_at, 0) ASC, r.created_at ASC, r.media_id ASC, r.target_id ASC
+         )
+         ORDER BY ${assumeNoForeground ? '' : "CASE WHEN work_class = 'foreground' THEN 0 ELSE 1 END,"}
+                  COALESCE(r.next_attempt_at, 0) ASC, r.created_at ASC, r.media_id ASC, r.target_id ASC
          LIMIT 1`,
         now,
         now,
@@ -2469,6 +2935,13 @@ export class BackupService {
     const target = this.targetById(claim.target_id);
     if (!target || target.enabled !== 1 || target.removed_at !== null) return false;
     if (row.recheck_required === 1) return true;
+    if (
+      claim.work_class === 'backfill' &&
+      this.backfillExcluded(claim.media_id) &&
+      !this.normalDemand(claim.media_id)
+    ) {
+      return false;
+    }
     return !!sqlGet<{ x: number }>(
       this.db,
       `SELECT 1 AS x FROM operation_items oi JOIN operations o ON o.id = oi.operation_id
@@ -2538,6 +3011,10 @@ export class BackupService {
       return true;
     });
     if (updated) {
+      this.backfillCheckPending = true;
+      // A first-attempt success never appeared in the failure list. A retry
+      // that succeeds must remove its earlier failure message.
+      if (claim.attempts > 1) this.backfillAttentionDirty = true;
       this.diag.info('replica.verified', {
         mediaId: claim.media_id,
         targetId: claim.target_id,
@@ -2585,6 +3062,8 @@ export class BackupService {
       return true;
     });
     if (updated) {
+      this.backfillCheckPending = true;
+      this.backfillAttentionDirty = true;
       this.diag.warn('replica.failed', {
         mediaId: claim.media_id,
         targetId: claim.target_id,
@@ -2615,7 +3094,12 @@ export class BackupService {
       this.refreshActiveOperationsForMediaInTx(claim.media_id, now);
       return true;
     });
-    if (updated) this.wake();
+    if (updated) {
+      this.backfillCheckPending = true;
+      this.backfillReconcilePending = true;
+      this.tickBackfill(now);
+      this.wake();
+    }
     return updated;
   }
 
@@ -2651,6 +3135,8 @@ export class BackupService {
       return true;
     });
     if (revoked) {
+      this.backfillCheckPending = true;
+      this.backfillReconcilePending = true;
       this.diag.warn('replica.source_revoked', { mediaId, targetId, code });
       this.tickBackfill(now);
       this.wake();
@@ -2768,7 +3254,8 @@ export class BackupService {
     const rows = sqlAll<ReplicaRow & { display_name: string; canonical_path: string; target_enabled: number }>(
       this.db,
       `SELECT r.*, t.display_name, t.canonical_path, t.enabled AS target_enabled
-       FROM replicas r JOIN backup_targets t ON t.id = r.target_id
+       FROM replicas r INDEXED BY replicas_source_media
+       JOIN backup_targets t ON t.id = r.target_id
        WHERE r.media_id = ? AND r.target_id <> ? AND r.state = 'VERIFIED' AND t.removed_at IS NULL
        ORDER BY (t.enabled = 1) DESC, r.verified_at DESC, t.id ASC`,
       claim.media_id,

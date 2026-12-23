@@ -54,6 +54,7 @@ interface LibraryCandidateRow {
 interface MediaRecord {
   row: LibraryMediaRow;
   dateAdded: number;
+  /** Only the strict single-file reader populates candidates; catalogue rows leave this empty. */
   candidates: LibraryCandidateRow[];
 }
 
@@ -248,6 +249,7 @@ function decodeMediaCursor(cursor: unknown, expectedAlbumId: string): MediaCurso
 class ReplicaReadSnapshot {
   private readonly roots = new Map<string, Promise<TargetView | null>>();
   private readonly albumDirectories = new Map<string, Promise<string | null>>();
+  private readonly albumListings = new Map<string, Promise<AlbumListing | null>>();
   private infrastructureFailure: unknown = null;
 
   get hasInfrastructureFailure(): boolean {
@@ -302,6 +304,71 @@ class ReplicaReadSnapshot {
       this.albumDirectories.set(key, pending);
     }
     return pending;
+  }
+
+  /**
+   * Directory enumeration is the cheap eligibility check used by catalogue
+   * pages. It confirms that a regular, non-symlink directory entry still
+   * exists without opening every file (and re-resolving its path several
+   * times). It is deliberately separate from albumDirectory/openFirst, which
+   * keep doing the strict single-file checks before content is served.
+   */
+  private albumListing(
+    targetId: string,
+    canonicalPath: string,
+    albumName: string,
+  ): Promise<AlbumListing | null> {
+    const key = `${targetId}\u0000${albumName}`;
+    let pending = this.albumListings.get(key);
+    if (!pending) {
+      pending = this.loadAlbumListing(targetId, canonicalPath, albumName);
+      this.albumListings.set(key, pending);
+    }
+    return pending;
+  }
+
+  private async loadAlbumListing(
+    targetId: string,
+    canonicalPath: string,
+    albumName: string,
+  ): Promise<AlbumListing | null> {
+    const directory = await this.albumDirectory(targetId, canonicalPath, albumName);
+    if (!directory) return null;
+    try {
+      const entries = await readdir(directory, { withFileTypes: true });
+      const names = new Set<string>();
+      const foldedNames = process.platform === 'win32' ? new Set<string>() : null;
+      for (const entry of entries) {
+        let regular = entry.isFile();
+        if (
+          !regular &&
+          !entry.isDirectory() &&
+          !entry.isSymbolicLink() &&
+          !entry.isFIFO() &&
+          !entry.isSocket() &&
+          !entry.isBlockDevice() &&
+          !entry.isCharacterDevice()
+        ) {
+          // Some filesystems do not return a d_type in readdir. Resolve only
+          // those platform-dependent unknowns; NTFS and usual POSIX filesystems
+          // already classify the entry above.
+          try {
+            const info = await lstat(resolve(directory, entry.name));
+            regular = info.isFile() && !info.isSymbolicLink();
+          } catch (error) {
+            if (!isEligibilityFsError(error)) this.noteInfrastructure(error);
+          }
+        }
+        if (regular) {
+          names.add(entry.name);
+          foldedNames?.add(entry.name.toLowerCase());
+        }
+      }
+      return { names, foldedNames };
+    } catch (error) {
+      if (!isEligibilityFsError(error)) this.noteInfrastructure(error);
+      return null;
+    }
   }
 
   private async loadAlbumDirectory(
@@ -419,6 +486,25 @@ class ReplicaReadSnapshot {
     }
     return null;
   }
+
+  /** True when the target directory still lists the media as a regular file. */
+  async listsRegularFile(
+    media: Pick<LibraryMediaRow, 'album_name' | 'original_name'>,
+    targetId: string,
+    canonicalPath: string,
+  ): Promise<boolean> {
+    const view = await this.root(targetId, canonicalPath);
+    if (!view) return false;
+    const listing = await this.albumListing(targetId, canonicalPath, media.album_name);
+    if (!listing) return false;
+    if (listing.names.has(media.original_name)) return true;
+    return listing.foldedNames?.has(media.original_name.toLowerCase()) ?? false;
+  }
+}
+
+interface AlbumListing {
+  names: Set<string>;
+  foldedNames: Set<string> | null;
 }
 
 /**
@@ -432,63 +518,54 @@ export class LibraryService {
     private readonly diag: Diagnostic,
   ) {}
 
-  private loadRecords(albumName?: string): MediaRecord[] {
+  /**
+   * Mirror targets are parallel backups, not interchangeable read shards.
+   * Online reading is pinned to the first still-configured target (including
+   * a temporarily disabled one) for the whole request. Reading other mirrors
+   * would compete with backfill writes and could show a different partial
+   * view of the library on each refresh.
+   */
+  private primaryTarget(): { id: string; canonical_path: string } | null {
+    return sqlGet<{ id: string; canonical_path: string }>(
+      this.db,
+      `SELECT id, canonical_path FROM backup_targets
+       WHERE removed_at IS NULL
+       ORDER BY created_at ASC, rowid ASC
+       LIMIT 1`,
+    ) ?? null;
+  }
+
+  private primaryTargetId(): string | null {
+    return this.primaryTarget()?.id ?? null;
+  }
+
+  private loadRecords(targetId: string, albumName?: string): MediaRecord[] {
     const albumFilter = albumName === undefined ? '' : 'AND m.album_name = ?';
-    const params = albumName === undefined ? [] : [albumName];
+    const params = albumName === undefined ? [targetId] : [targetId, albumName];
     const mediaRows = sqlAll<LibraryMediaRow>(
       this.db,
       `SELECT m.id, m.album_name, m.original_name, m.media_kind, m.mime_type,
               m.size_bytes, m.sha256, m.created_at, m.updated_at,
               a.album_key, a.display_name AS album_display_name
-       FROM media m
+       FROM replicas r
+       JOIN backup_targets t ON t.id = r.target_id
+       JOIN media m ON m.id = r.media_id
        JOIN albums a ON a.display_name = m.album_name
-       WHERE EXISTS (
-         SELECT 1
-         FROM replicas r
-         JOIN backup_targets t ON t.id = r.target_id
-         WHERE r.media_id = m.id
-           AND r.state = 'VERIFIED'
-           AND r.verified_at IS NOT NULL
-           AND r.verified_size = m.size_bytes
-           AND r.verified_sha256 = m.sha256
-           AND t.removed_at IS NULL
-       )
+       WHERE r.target_id = ?
+         AND r.state = 'VERIFIED'
+         AND r.verified_at IS NOT NULL
+         AND r.verified_size = m.size_bytes
+         AND r.verified_sha256 = m.sha256
+         AND t.removed_at IS NULL
        ${albumFilter}
        ORDER BY m.id ASC`,
       ...params,
     );
     if (mediaRows.length === 0) return [];
-    const candidateRows = sqlAll<LibraryCandidateRow>(
-      this.db,
-      `SELECT r.media_id, r.target_id, r.verified_at, t.canonical_path, t.enabled
-       FROM replicas r
-       JOIN media m ON m.id = r.media_id
-       JOIN backup_targets t ON t.id = r.target_id
-       WHERE r.state = 'VERIFIED'
-         AND r.verified_at IS NOT NULL
-         AND r.verified_size = m.size_bytes
-         AND r.verified_sha256 = m.sha256
-         AND t.removed_at IS NULL
-         ${albumFilter}
-       ORDER BY r.media_id ASC, (t.enabled = 1) DESC, r.verified_at DESC, t.id ASC`,
-      ...params,
-    );
-    const byMedia = new Map<string, LibraryCandidateRow[]>();
-    for (const candidate of candidateRows) {
-      const list = byMedia.get(candidate.media_id);
-      if (list) list.push(candidate);
-      else byMedia.set(candidate.media_id, [candidate]);
-    }
-    const records: MediaRecord[] = [];
-    for (const row of mediaRows) {
-      const candidates = byMedia.get(row.id);
-      if (!candidates || candidates.length === 0) continue;
-      records.push({ row, dateAdded: row.created_at, candidates });
-    }
-    return records;
+    return mediaRows.map((row) => ({ row, dateAdded: row.created_at, candidates: [] }));
   }
 
-  private loadOneRecord(mediaId: string): MediaRecord | null {
+  private loadOneRecord(mediaId: string, targetId: string): MediaRecord | null {
     const row = sqlGet<LibraryMediaRow>(
       this.db,
       `SELECT m.id, m.album_name, m.original_name, m.media_kind, m.mime_type,
@@ -503,16 +580,18 @@ export class LibraryService {
     const candidates = sqlAll<LibraryCandidateRow>(
       this.db,
       `SELECT r.media_id, r.target_id, r.verified_at, t.canonical_path, t.enabled
-       FROM replicas r
-       JOIN backup_targets t ON t.id = r.target_id
-       WHERE r.media_id = ?
-         AND r.state = 'VERIFIED'
+         FROM replicas r
+         JOIN backup_targets t ON t.id = r.target_id
+         WHERE r.media_id = ?
+           AND r.target_id = ?
+           AND r.state = 'VERIFIED'
          AND r.verified_at IS NOT NULL
          AND r.verified_size = ?
          AND r.verified_sha256 = ?
          AND t.removed_at IS NULL
        ORDER BY (t.enabled = 1) DESC, r.verified_at DESC, t.id ASC`,
       mediaId,
+      targetId,
       row.size_bytes,
       row.sha256,
     );
@@ -522,13 +601,12 @@ export class LibraryService {
 
   private async resolveVisible(
     records: readonly MediaRecord[],
+    targetId: string,
+    canonicalPath: string,
   ): Promise<{ records: MediaRecord[]; infrastructureFailure: boolean }> {
     const snapshot = new ReplicaReadSnapshot();
     const checked = await mapWithConcurrency(records, SCAN_CONCURRENCY, async (record) => {
-      const opened = await snapshot.openFirst(record.row, record.candidates);
-      if (!opened) return null;
-      await opened.handle.close().catch(() => undefined);
-      return record;
+      return (await snapshot.listsRegularFile(record.row, targetId, canonicalPath)) ? record : null;
     });
     return {
       records: checked.filter((record): record is MediaRecord => record !== null),
@@ -578,7 +656,13 @@ export class LibraryService {
 
   async listAlbums(limit: number, cursorInput?: unknown): Promise<LibraryAlbumPageDto> {
     const cursor = decodeAlbumCursor(cursorInput);
-    const resolved = await this.resolveVisible(this.loadRecords());
+    const target = this.primaryTarget();
+    if (!target) return { items: [], nextCursor: null };
+    const resolved = await this.resolveVisible(
+      this.loadRecords(target.id),
+      target.id,
+      target.canonical_path,
+    );
     const visible = resolved.records;
     const byAlbum = new Map<string, { key: string; name: string; items: MediaRecord[] }>();
     for (const record of visible) {
@@ -630,7 +714,13 @@ export class LibraryService {
     );
     const album = albumRows.find((row) => libraryAlbumId(row.album_key) === albumId);
     if (!album) throw Errors.libraryAlbumUnavailable();
-    const resolved = await this.resolveVisible(this.loadRecords(album.display_name));
+    const target = this.primaryTarget();
+    if (!target) throw Errors.libraryAlbumUnavailable();
+    const resolved = await this.resolveVisible(
+      this.loadRecords(target.id, album.display_name),
+      target.id,
+      target.canonical_path,
+    );
     const visible = resolved.records;
     if (visible.length === 0) {
       if (resolved.infrastructureFailure) {
@@ -672,7 +762,8 @@ export class LibraryService {
    */
   async openVerifiedSource(mediaId: string): Promise<LibraryOpenedSource> {
     if (!SAFE_ID.test(mediaId)) throw Errors.libraryMediaUnavailable();
-    const record = this.loadOneRecord(mediaId);
+    const targetId = this.primaryTargetId();
+    const record = targetId ? this.loadOneRecord(mediaId, targetId) : null;
     if (!record) throw Errors.libraryMediaUnavailable();
     const snapshot = new ReplicaReadSnapshot();
     const file = await snapshot.openFirst(record.row, record.candidates);

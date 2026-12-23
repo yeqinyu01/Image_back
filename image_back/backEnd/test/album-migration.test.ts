@@ -87,7 +87,15 @@ describe('album identity and v1 alias migration', () => {
         expect(db.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all()).toEqual([
           { version: 1, name: 'initial-v1-schema' },
           { version: 2, name: 'album-aliases-merge' },
+          { version: 3, name: 'claim-queue-covering-index' },
+          { version: 4, name: 'replica-source-lookup-index' },
+          { version: 5, name: 'backfill-doubtful-exclusions' },
         ]);
+        expect(
+          (db.prepare('PRAGMA index_info(operation_items_claim)').all() as Array<{ name: string }>).map(
+            (column) => column.name,
+          ),
+        ).toEqual(['media_id', 'action', 'operation_id']);
         expect(db.prepare('SELECT album_key, display_name FROM albums').all()).toEqual([
           { album_key: 'pictures', display_name: 'pictures' },
         ]);
@@ -104,12 +112,20 @@ describe('album identity and v1 alias migration', () => {
           { album_name: 'pictures' },
         ]);
         expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+        expect(
+          db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'backfill_exclusions'").get(),
+        ).toEqual({ name: 'backfill_exclusions' });
+        expect(
+          (db.prepare('PRAGMA index_info(operation_items_backfill_doubtful)').all() as Array<{ name: string }>).map(
+            (column) => column.name,
+          ),
+        ).toEqual(['operation_id', 'state', 'media_id']);
       } finally {
         db.close();
       }
       const reopened = openDatabase(dbPath);
       try {
-        expect(reopened.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get()).toEqual({ n: 2 });
+        expect(reopened.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get()).toEqual({ n: 5 });
         expect(reopened.prepare('SELECT COUNT(*) AS n FROM albums').get()).toEqual({ n: 1 });
         expect(reopened.prepare('SELECT COUNT(*) AS n FROM media').get()).toEqual({ n: 2 });
       } finally {

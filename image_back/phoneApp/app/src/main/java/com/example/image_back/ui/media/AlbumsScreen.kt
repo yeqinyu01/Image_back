@@ -120,39 +120,32 @@ fun AlbumsScreen(
             }
         } else {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.62f),
-                        ),
+                Surface(
+                    modifier = Modifier.padding(top = 1.dp),
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.62f),
+                    ),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                Icons.Rounded.CloudDone,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = LocalQingyunColors.current.accentDeep,
-                            )
-                            Text(
-                                "服务器已连接",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
+                        Icon(
+                            Icons.Rounded.CloudDone,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = LocalQingyunColors.current.accentDeep,
+                        )
+                        Text(
+                            "服务器已连接",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "已发现 ${state.albums.size} 个图集 · ${state.allItems.size} 项媒体",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.92f),
-                    )
                 }
             }
         }
@@ -193,17 +186,11 @@ fun AlbumsScreen(
             }
         } else {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("我的图集", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-                    Text(
-                        "${state.albums.size} 个图集",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    "我的图集",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+                )
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 FeaturedAlbumCard(
@@ -368,35 +355,6 @@ private fun emptyLibraryMessage(state: MediaUiState): String = when (state.permi
 }
 
 @Composable
-private fun AlbumCountBadge(album: AlbumSummary, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF142333).copy(alpha = 0.56f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                if (album.videoCount > 0) Icons.Rounded.VideoLibrary else Icons.Rounded.PhotoLibrary,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(15.dp),
-            )
-            Text(
-                "${album.mediaCount} 项",
-                color = Color.White,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-    }
-}
-
-@Composable
 private fun AlbumCoverPlaceholder(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier.background(
@@ -474,10 +432,6 @@ private fun FeaturedAlbumCard(album: AlbumSummary, loader: ImageLoader, onOpen: 
                             ),
                         ),
                 )
-                AlbumCountBadge(
-                    album,
-                    Modifier.align(Alignment.BottomStart).padding(14.dp),
-                )
             }
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 15.dp, bottom = 17.dp),
@@ -547,10 +501,6 @@ private fun AlbumCard(album: AlbumSummary, loader: ImageLoader, onOpen: (String)
                                 1f to Color(0xFF142333).copy(alpha = 0.50f),
                             ),
                         ),
-                )
-                AlbumCountBadge(
-                    album,
-                    Modifier.align(Alignment.BottomStart).padding(11.dp),
                 )
             }
             Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp)) {

@@ -24,6 +24,11 @@ export function replicaLockKey(mediaId: string, targetId: string): string {
   return `${mediaId}\u0000${targetId}`;
 }
 
+/** Leave at least one copy slot for interactive uploads/rechecks when possible. */
+export function backfillCopyLimit(globalCopyConcurrency: number): number {
+  return Math.max(1, globalCopyConcurrency - 1);
+}
+
 interface Failure {
   code: string;
   message: string;
@@ -48,7 +53,10 @@ export class ReplicationWorker {
   private timer: NodeJS.Timeout | null = null;
   private readonly inflight = new Set<Promise<void>>();
   private readonly perMedia = new Map<string, number>();
+  private backfillInflight = 0;
   private pumping = false;
+  private wakeScheduled = false;
+  private wakeWhilePumping = false;
 
   constructor(
     private readonly service: BackupService,
@@ -58,7 +66,12 @@ export class ReplicationWorker {
   start(): void {
     if (this.running) return;
     this.running = true;
-    this.timer = setInterval(() => this.wake(), 100);
+    // Wakes from uploads and completed copies are immediate. This timer only
+    // discovers time-based retries; polling it at the configured scheduler
+    // cadence avoids running the priority query ten times a second while a
+    // backfill is already at its reserved concurrency limit.
+    const pollMs = Math.max(50, Math.min(5000, this.service.settings().workerPollMs));
+    this.timer = setInterval(() => this.wake(), pollMs);
     this.timer.unref?.();
     this.wake();
   }
@@ -72,7 +85,14 @@ export class ReplicationWorker {
 
   wake(): void {
     if (!this.running) return;
+    if (this.pumping) {
+      this.wakeWhilePumping = true;
+      return;
+    }
+    if (this.wakeScheduled) return;
+    this.wakeScheduled = true;
     setImmediate(() => {
+      this.wakeScheduled = false;
       void this.pump();
     });
   }
@@ -88,9 +108,24 @@ export class ReplicationWorker {
         for (const [mediaId, count] of this.perMedia) {
           if (count >= settings.perMediaCopyConcurrency) blocked.push(mediaId);
         }
-        const claim = this.service.claimNextReplica(blocked, 30 * 60 * 1000, this.service.clock.now());
+        const leaseMs = 30 * 60 * 1000;
+        const now = this.service.clock.now();
+        // Foreground work (new uploads, explicit reuse, checks the admin asked
+        // for) always gets first pick. Only then may a backfill claim use a
+        // slot, and it can never occupy the reserved interactive slot.
+        let claim = this.service.claimNextReplica(blocked, leaseMs, now, 'foreground');
+        if (!claim) {
+          if (this.backfillInflight >= backfillCopyLimit(settings.globalCopyConcurrency)) break;
+          claim = this.service.claimNextReplica(blocked, leaseMs, now, 'backfill', true);
+        }
         if (!claim) break;
         this.track(claim);
+        if (
+          claim.work_class === 'backfill' &&
+          this.backfillInflight >= backfillCopyLimit(settings.globalCopyConcurrency)
+        ) {
+          break;
+        }
         // If all remaining candidates are for a blocked media, claim returns
         // none on the next iteration because the block list now contains it.
       }
@@ -98,11 +133,16 @@ export class ReplicationWorker {
       this.diag.error('worker.claim_failed', { error: error instanceof Error ? error.name : 'Error' });
     } finally {
       this.pumping = false;
+      if (this.wakeWhilePumping) {
+        this.wakeWhilePumping = false;
+        this.wake();
+      }
     }
   }
 
   private track(claim: ClaimedReplica): void {
     this.perMedia.set(claim.media_id, (this.perMedia.get(claim.media_id) ?? 0) + 1);
+    if (claim.work_class === 'backfill') this.backfillInflight++;
     let promise!: Promise<void>;
     promise = this.runClaim(claim)
       .catch((error: unknown) => {
@@ -117,6 +157,7 @@ export class ReplicationWorker {
         const remaining = (this.perMedia.get(claim.media_id) ?? 1) - 1;
         if (remaining <= 0) this.perMedia.delete(claim.media_id);
         else this.perMedia.set(claim.media_id, remaining);
+        if (claim.work_class === 'backfill') this.backfillInflight--;
         this.wake();
       });
     this.inflight.add(promise);

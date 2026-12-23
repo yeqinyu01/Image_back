@@ -367,6 +367,7 @@ fun BackupApp(container: AppContainer) {
                         onPollBackfill = { settingsVm.loadBackfill(quiet = true) },
                         onPickStartTime = settingsVm::onStartTimeSelected,
                         onSetBackfill = { enabled, startAt -> settingsVm.setBackfill(enabled, startAt) },
+                        onDeleteBackfillDoubtful = settingsVm::deleteBackfillDoubtful,
                         modifier = contentModifier,
                     )
                 }

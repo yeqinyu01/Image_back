@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -147,11 +146,15 @@ fun OnlineLibraryScreen(
     if (preview != null && session != null) {
         OnlinePreviewDialog(
             item = preview,
+            images = state.media,
             albumName = state.selectedAlbum?.name.orEmpty(),
             session = session,
             saveEnabled = !state.preparingSave && !state.confirmingSave,
+            hasMoreMediaPages = state.mediaCursor != null && state.mediaError == null,
+            loadingMoreMedia = state.mediaLoadingMore,
+            onLoadMoreMedia = onLoadMoreMedia,
             onDismiss = onClosePreview,
-            onSaveOriginal = { onSaveSingle(preview) },
+            onSaveOriginal = { media -> onSaveSingle(media) },
         )
     }
     state.saveConfirmation?.let { request ->
@@ -194,7 +197,7 @@ private fun OnlineAlbumsScreen(
                 PageHeader(
                     kicker = "ONLINE LIBRARY · 服务端图库",
                     title = "在线图库",
-                    subtitle = "本地删掉，也回来看看。这里只读展示服务端可读取的已校验副本；仅连接当前局域网服务器时可用。",
+                    subtitle = "只展示第一个备份文件",
                     trailing = {
                         IconButton(onClick = onRefresh, enabled = !state.albumsLoading && !state.albumsRefreshing) {
                             if (state.albumsLoading || state.albumsRefreshing) {
@@ -217,13 +220,6 @@ private fun OnlineAlbumsScreen(
                     )
                 }
                 return@LazyVerticalGrid
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                ToneBanner(
-                    icon = Icons.Rounded.Info,
-                    title = "在线只读，不等于全部备齐",
-                    message = "能在这里看到，只说明至少一个已校验副本现在可读。查看和播放不会保存到手机，也不会改变本地图集颜色；只有你点“保存到手机”并确认后才写入系统图集。",
-                )
             }
             state.visibleRestore?.let { restore ->
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -260,7 +256,7 @@ private fun OnlineAlbumsScreen(
                         icon = Icons.Rounded.Collections,
                         title = "还没有可在线查看的媒体",
                         message = if (state.albumsLoaded) {
-                            "只有至少有一个当前可读取已校验正式副本的媒体才会出现在这里。上传未完成、暂存、失败或人工拷入的未登记文件不显示。"
+                            "只有第一个备份盘上存在当前可读取的已校验正式副本的媒体才会出现在这里。上传未完成、暂存、失败或人工拷入的未登记文件不显示。"
                         } else {
                             "正在等待服务端返回在线图集。"
                         },
@@ -271,17 +267,11 @@ private fun OnlineAlbumsScreen(
                 return@LazyVerticalGrid
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("服务端图集", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-                    Text(
-                        "共 ${state.albums.size} 个 · 下拉可刷新",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    "服务端图集",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                )
             }
             items(state.albums, key = { it.albumId }) { album ->
                 OnlineAlbumCard(album, state.mediaSession) { onOpenAlbum(album) }
@@ -352,13 +342,6 @@ private fun OnlineAlbumDetailScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                album?.let {
-                                    "${it.availableCount} 项可查看 · 图片 ${it.imageCount} · 视频 ${it.videoCount} · ${formatBytes(it.totalBytes)}"
-                                } ?: "正在读取图集…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
                         IconButton(onClick = onRefresh, enabled = !state.mediaLoading && !state.mediaRefreshing) {
                             if (state.mediaLoading || state.mediaRefreshing) {
@@ -389,12 +372,6 @@ private fun OnlineAlbumDetailScreen(
                             Text("保存整个图集到手机")
                         }
                     }
-                    Text(
-                        "逐个保存原始文件，不打包 ZIP。保存前会再让你确认数量、大小与占用空间。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp),
-                    )
                 }
             }
             state.visibleRestore?.let { restore ->
@@ -503,19 +480,6 @@ private fun OnlineAlbumCard(album: OnlineAlbum, session: OnlineMediaSession?, on
                     color = Color.Black.copy(alpha = 0.52f),
                 ) {
                     OnlineSourcePill()
-                }
-                Surface(
-                    modifier = Modifier.align(Alignment.BottomStart).padding(11.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF142333).copy(alpha = 0.56f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                ) {
-                    Text(
-                        "${album.availableCount} 项",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
                 }
             }
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -228,6 +228,24 @@ class ApiClientTest {
     }
 
     @Test
+    fun `backfill doubt delete targets one encoded media id and parses the live list`() = runBlocking {
+        server.enqueue(
+            json(
+                """{"enabled":false,"doubtful":[],"plan":{"id":"p1","state":"COMPLETED"},"lastResult":{"id":"l1","kind":"backfill","createdAt":100,"successCount":4,"doubtful":[{"name":"old.heic","reason":"历史原因"}]}}""",
+            ),
+        )
+        val dto = api.deleteBackfillDoubtful(profile, "media/with space")
+        val recorded = server.takeRequest()
+        assertEquals("DELETE", recorded.method)
+        assertEquals("/api/v1/settings/backfill/doubtful/media%2Fwith%20space", recorded.path)
+        assertEquals("Bearer test-secret-token", recorded.getHeader("Authorization"))
+        assertTrue(dto.doubtful.isEmpty())
+        // Historical log entries are intentionally not rewritten by a delete.
+        assertEquals("old.heic", dto.lastResult?.doubtful?.single()?.name)
+        assertEquals("COMPLETED", dto.plan?.state)
+    }
+
+    @Test
     fun `complete post is idempotent-shaped and accepts empty success body`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(200).setBody(""))
         api.completeUpload(profile, "up-1")

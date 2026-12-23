@@ -215,6 +215,18 @@ export function buildApp(runtime: BackendRuntime): FastifyInstance {
     return runtime.service.updateBackfill(request.body);
   });
 
+  app.delete(
+    '/api/v1/settings/backfill/doubtful/:mediaId',
+    { preHandler: requireClient },
+    async (request) => {
+      const mediaId = validateId(
+        rawPathParam((request.params as Record<string, unknown>).mediaId),
+        '媒体 ID',
+      );
+      return runtime.service.dismissBackfillDoubtful(mediaId);
+    },
+  );
+
   // -----------------------------------------------------------------
   // Online library: authenticated read-only metadata, thumbnails and bytes.
   // -----------------------------------------------------------------
@@ -428,6 +440,18 @@ export function buildApp(runtime: BackendRuntime): FastifyInstance {
   app.get('/api/v1/admin/backfill', { preHandler: [requireAdmin] }, async () => {
     return runtime.admin.getBackfill();
   });
+
+  app.delete(
+    '/api/v1/admin/backfill/doubtful/:mediaId',
+    { preHandler: requireAdminWrite },
+    async (request) => {
+      const mediaId = validateId(
+        rawPathParam((request.params as Record<string, unknown>).mediaId),
+        '媒体 ID',
+      );
+      return runtime.admin.dismissBackfillDoubtful(mediaId);
+    },
+  );
 
   app.post('/api/v1/admin/password', { preHandler: requireAdminWrite }, async (request) => {
     runtime.admin.changePassword(request.adminSession!, request.body);

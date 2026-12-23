@@ -622,6 +622,19 @@
       // Overview
       // -----------------------------------------------------------------
       function backfillActive(b) { return !!(b && b.enabled && b.plan && (b.plan.state === 'SCHEDULED' || b.plan.state === 'RUNNING')); }
+      async function dismissBackfillDoubtful(mediaId, label) {
+        if (!window.confirm(`删除这条补齐疑惑？\n\n${label}\n\n以后旧文件补齐不会再尝试这个文件，也不会重复生成相同疑惑。不会删除备份文件、已校验副本或历史日志；从手机重新备份或重试该文件后会恢复补齐资格。`)) return false;
+        try {
+          const b = await api(`/api/v1/admin/backfill/doubtful/${encodeURIComponent(mediaId)}`, { method: 'DELETE' });
+          appendBackfillSummary($('backfillBox'), b);
+          toast('补齐疑惑已删除，后续旧文件补齐不再处理该文件');
+          void loadOverview(true);
+          return true;
+        } catch (error) {
+          toast(error.message, 'error');
+          return false;
+        }
+      }
       function appendBackfillSummary(container, b) {
         clear(container);
         if (!b) { container.append(h('p', { class: 'muted small', text: '尚未读取补齐状态。' })); return; }
@@ -640,9 +653,31 @@
           ),
         );
         if (b.plan && b.plan.attentionMessage) container.append(h('div', { class: 'warn-box', style: 'margin-top:12px;' }, b.plan.attentionMessage));
+        if (b.doubtful && b.doubtful.length) {
+          container.append(
+            h('div', { class: 'divider' }),
+            h('div', { class: 'small', style: 'margin-bottom:4px;' }, `待处理疑惑 ${b.doubtful.length} 项（可删除，不再由后续旧文件补齐重试）`),
+            h('div', { class: 'tiny muted', style: 'margin-bottom:6px;' }, '删除只移出旧文件补齐，不删除备份目录、已校验副本或历史日志；从手机重新备份/重试该文件后恢复补齐资格。'),
+          );
+          for (const item of b.doubtful) {
+            const button = h('button', { class: 'btn danger', type: 'button' }, '删除');
+            button.addEventListener('click', async () => {
+              button.disabled = true;
+              const deleted = await dismissBackfillDoubtful(item.mediaId, `${item.albumName}/${item.originalName}`);
+              if (!deleted) button.disabled = false;
+            });
+            container.append(h('div', { class: 'row', style: 'align-items:flex-start;gap:10px;margin-top:8px;' },
+              h('div', { style: 'flex:1;min-width:0;word-break:break-word;' },
+                h('div', { class: 'small', style: 'font-weight:600;' }, `${item.albumName}/${item.originalName}`),
+                h('div', { class: 'tiny muted', style: 'margin-top:3px;' }, item.reason),
+              ),
+              button,
+            ));
+          }
+        }
         if (b.lastResult) {
-          container.append(h('div', { class: 'divider' }), h('div', { class: 'small muted', style: 'margin-bottom:6px;' }, '最近一条补齐日志'),
-            h('div', { class: 'small' }, `成功备份 ${b.lastResult.successCount} 项；有疑惑 ${b.lastResult.doubtful.length} 项 · ${fmtTime(b.lastResult.finalizedAt || b.lastResult.createdAt)}`));
+          container.append(h('div', { class: 'divider' }), h('div', { class: 'small muted', style: 'margin-bottom:6px;' }, '最近一次补齐记录（历史）'),
+            h('div', { class: 'small' }, `成功备份 ${b.lastResult.successCount} 项；当时有疑惑 ${b.lastResult.doubtful.length} 项 · ${fmtTime(b.lastResult.finalizedAt || b.lastResult.createdAt)}`));
           for (const item of b.lastResult.doubtful.slice(0, 5)) container.append(h('div', { class: 'small', style: 'margin-top:5px;' }, `${item.name} — ${item.reason || '未完成'}`));
           if (b.lastResult.doubtful.length > 5) container.append(h('div', { class: 'tiny muted', style: 'margin-top:5px;' }, `另有 ${b.lastResult.doubtful.length - 5} 项，请到“用户日志”查看。`));
         }

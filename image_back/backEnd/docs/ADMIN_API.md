@@ -53,6 +53,7 @@ Body 是以下字段的任意非空子集（未知字段拒绝）：`host, port,
 | POST | `/api/v1/admin/client-token/rotate` | Cookie+CSRF | 生成 32 字节随机 base64url 客户端令牌，只此一次返回 `{token,rotatedAt}`；数据库只更新 `client_token_sha256`；旧令牌立即失效 |
 | GET | `/api/v1/admin/backfill` | Cookie | 与 App `GET /settings/backfill` 同形（触发到期的持久计划检查） |
 | POST | `/api/v1/admin/backfill/cancel` | Cookie+CSRF | 等价 App 关闭开关：取消活动计划，运行中写 `kind=backfill` 终态日志；控制 `enabled=0`；不自动将本轮起点置失效，保留已校验副本 |
+| DELETE | `/api/v1/admin/backfill/doubtful/{mediaId}` | Cookie+CSRF | 与 App 删除补齐疑惑同义：只删除该媒体的后续旧文件补齐待办，持久排除；不删除备份文件、已校验副本或历史日志。重复删除已排除项幂等返回补齐 DTO |
 
 管理员页面没有客户端令牌明文回显；轮换后只在本页 DOM 显示一次，切换标签/刷新即清除。`GET logs` 的列表/删除可继续用 Cookie 调用，写删除需 CSRF（与 App 的 Bearer 方式并存）。
 

@@ -215,3 +215,119 @@ npm run verify
 
 - 本轮只验证了 `comment` 的 29 张（伪 PNG/HEIC）和 `Camera` 的 2 张 HEIC 的真实缩略图修复，以及真机 App 的日志页展示；没有对其余全部 4,000+ 生产图片/视频逐个解码，也没有做 HEIC 大尺寸/并发压力。最大 50 MP/64 MiB 是防护边界不是实测兼容承诺。
 - 没有重新执行一次新上传、新保存、取消保存或失败重试的真机 UI 流程；本轮只通过 ADB 打开图集/读取已有保存记录，后端只重启加载新构建并让 App 读取派生缩略图。手机保存日志的映射、排序和失败/取消文案由 App JVM 测试覆盖，删除/重试的最终真机交互边界见 App 验证第 12 节。
+
+## 11. 2026-12-23 新增目录后的补齐性能、响应性、在线首选源与上传优先
+
+### 11.1 现象与根因
+
+- 用户真机反馈：新增备份盘后开启旧文件补齐，一夜仅推进约 20 GB；补齐期间后端和 App 明显卡顿；在线图库一直加载不出来；补齐期间新上传在备份盘1正常、备份盘2长期等待。
+- 只读诊断用户本机 8787 后端：查询时 4,948 媒体、69.88 GB，两个启用目录；备份盘1 已全量 VERIFIED，新增的备份盘2 缺失整库副本。旧补齐日志按已完成校验的字节计算约 1.85 MiB/s（448 份/6.834 GB/3,520 s），最近 60 秒约 0.72 MiB/s。
+- 旧 `BackupService.tickBackfill` 每约 250 ms 被调用，进入 `scanBackfillPlanInTx` 后读取全部 `operation_items`（4,948 行），对每个媒体 × 每个启用目录调用 `ensureBackfillReplicaInTx`，其中 `replica(mediaId,targetId)` 是一次独立 SELECT（约 9,896 次/tick），最后 `refreshOperationInTx` 再次读取全部项和副本。每份副本 verified 还经 `refreshActiveOperationsForMediaInTx` 再全量刷新整个补齐操作；`countMissingForBackfill` 的关联 NOT EXISTS 单独约 26 ms。它们全部是同一 Node 主线程上的同步 JavaScript/SQLite 工作，与复制流共享事件循环。
+- 对照实测：重启前 Node 进程 8 秒消耗 8.109 CPU 秒（约 1.01 核），逐线程 5 秒采样几乎全落在一个线程（5.05 CPU 秒）；工作集约 652 MiB。NVMe 盘健康（Seagate ZP1000GV30012，固定盘 C:，剩余约 390 GB），无 FAILED 副本，故不是磁盘满、失败重试或硬件吞吐所致。
+- 旧 `LibraryService` 的候选是所有未移除目标上的 VERIFIED，并按最近校验优先，在并行补齐时既扫描多个副本又可能读取正在补写的备份盘2；复制 Worker 原来只按 `next_attempt_at,created_at,...` 领取，没有前台/后台区分，4 个槽可全被补齐的大文件占满，新上传的副本只能干等。
+
+### 11.2 实现
+
+- `backup-service.ts` 把单任务项状态计算抽成 `refreshOperationItemInTx`。副本完成/失败、来源撤销、重新启用复核等事件只更新该媒体的任务项；补齐项不再重算整项任务。`refreshActiveOperationsForMediaInTx` 对补齐只查该 `operation_id + media_id` 的项及该媒体在启用目录上的副本，不再加载整库。普通操作原状态机保留。
+- 补齐扫描加内存待办标志与启用目标集合键：`backfillCheckPending`/`backfillReconcilePending`；只有初始/重启恢复、计划/目录集合变化、新上传提交、复核撤销或放弃租约等会改变需要补齐集合的节点才做对账和全量重建。对账由旧 N+1 SELECT 改为 SQL `INSERT ... SELECT ... NOT EXISTS` 和三个集合 UPDATE，维护 PENDING/COPYING/FAILED 的归属、重置/续重试语义；稳态不产生写放大。
+- `countMissingForBackfill` 改为“媒体数 × 启用目录数 − 启用目录上 VERIFIED 副本数”的索引集合计数；只用于判断是否已无缺口，非零时仍由后续补齐/重试处理。副本持久化模型、计划状态、终态日志、到期失效、自动重试上限均不改。
+- `workers.ts` 新增 `backfillCopyLimit(global)=max(1,global-1)`；`claimNextReplica` 增加内部 `work_class`：重新启用目录的复核及普通 upload/reuse/retry 需求是 foreground，仅由补齐计划驱动的才是 backfill。pump 先领 foreground，最多让 backfillInflight 达到上限，完成/失败一律释放计数并唤醒下一轮；全局 4 时补齐最多 3 个，保留 1 个给新上传的两目标副本。
+- `library-service.ts` 的 `primaryTargetId` 取第一个 `removed_at IS NULL` 的备份目录（`created_at,rowid` 升序，停用不变），将 `loadRecords/loadOneRecord` 的媒体资格与候选都限制在该 `target_id`；目录、缩略图、原文件 GET/HEAD/Range 只使用该目录的 VERIFIED 正式副本。首选不存在时返回空库；首选根/基础设施错误按原接口返回可重试 `TARGET_UNAVAILABLE`；首选文件缺失/不合格直接 404 `LIBRARY_MEDIA_UNAVAILABLE`，不回退其他镜像。移除首选时下一次请求按新顺序提升下一目录。
+- 无 schema 迁移、无新 HTTP 字段、无新表，不改 staging/暂存文件或用户照片字节。
+
+### 11.3 真实本机验证（不是模拟压测）
+
+- 新构建部署到用户本机 8787：重启前副本状态包含 `VERIFIED 6510 / PENDING 3381 / COPYING 4 / FAILED 1`（4,948 媒体 × 2 目标）；重启后恢复租约并继续补齐。修复后的前 **72.9 秒** 校验完成 **766 份副本、16.65 GiB**，平均 **234.03 MiB/s**；整个可恢复积压实际完成 **3,373 份、47,610,123,433 字节（44.34 GiB）**，从首个到最后一个 VERIFIED 用时 **301.2 秒**，全程平均 **150.7 MiB/s**。以修复前 1.85 MiB/s 的日志基线对照约 **81 倍**（首段约 126 倍）；速度随文件大小和负载变化，不等于所有设备/磁盘恒定承诺。
+- 同一阶段 HTTP `/health`（无认证、仅公开状态以减少测量干扰）：修复前 50 次平均 **568.7 ms**，p50 **520.2 ms**，p95 **1,095.9 ms**，最大 1,123.9 ms；重启后首个空闲窗口 50 次平均 **11.2 ms**、p50 14.4 ms、p95 16.8 ms；最忙补齐阶段 30 次平均 26.6 ms、p50 26.6 ms、p95 46.4 ms；补齐可恢复积压结束后 40 次平均 13 ms、p50 15.3 ms、p95 18.4 ms、最大30.7 ms。Node 最忙时实测约 1.22 核（哈希及复制线程占用上升），空闲约 0.11 核，工作集约 268 MiB；不再出现旧实现单线程长期饱和导致秒级排队。
+- 补齐结束后的副本：备份盘1 与备份盘2 各 4,946/4,948 VERIFIED；4 个 FAILED 都是 `Camera/IMG20261221082854.heic`（1,871,733 字节）和 `Camera/IMG20261221082908.heic`（3,671,946 字节）在两个目标各一条 `NO_SOURCE`。这两份在备份盘1 的正式路径物理 ENOENT（旧诊断在前一天已有 source_revoked），备份盘2 尚未得到副本；没有任何其它可校验源。计划保持 RUNNING 并提示管理员，不会伪造成功/覆盖空文件；手机原文件若仍存在，重新上传同名原始字节后可恢复，之后补齐可重试完成。此数据例外是用户库的既有状态，不计入补完数量，不是本轮代码引入。
+- 在线首选源的专项验证没有额外写入文件：在生产库快照上直接调用 `LibraryService`，目录、元数据与可用性检查只走备份盘1；修改后的自动化用例进一步构造备份盘2有文件而首选缺失、首选根离线、停用首选、移除首选等状态，断言读不到镜像、首选故障返回 503、移除后提升下一目录。旧库快照上全库目录读取约 0.45–0.95 s（4,948 项逐文件实读资格检查）；未将其称为即时毫秒级，也没有用缓存快照冒充实时可读。
+
+### 11.4 自动化回归与边界
+
+- `npm run verify`（性能修复阶段）：严格 typecheck、production build 通过；**13 个测试文件、42 项全部通过，0 失败 / 0 跳过**。原 40 项全部保留（按新首选源契约更新 1 项在线用例），新增 `test/backfill-priority.test.ts` 1 项：真实上传后验证 `backfillCopyLimit` 槽位上限、foreground 先领到新上传副本、backfill 仍只领旧媒体到新增目录；`test/library.test.ts` 新增首选目录无镜像回退、首选离线 503、停用首选仍可读与移除后提升的断言；`test/backfill.test.ts` 新增受阻提示逐文件/目录/原因及多文件稳定性回归 1 项。最终异常收尾规则替换该提示回归并净增至 **43 项**，见第 12 节。
+- 独立微基准（只读快照克隆，不改用户库）：稳态无待办的 `tickBackfill` 100 次平均 **0.131–0.145 ms**、p95 小于 0.5 ms；模拟每次完成事件置 check 后 20 次平均 **6.28 ms**。原始实现还要每 tick 做 N+1 查询；仅去掉 N+1 但保留每 tick 全量对账的中间版本在同一库快照上仍约 51 ms/tick，且每秒约 4 次，并另有每完成事件的全量任务刷新。基准用于解释开销结构，不作为真实吞吐承诺。
+- 边界：本轮真实生产数据验证覆盖了后端补齐/响应性与最终状态，**没有在用户生产库代发一次新上传**；新上传优先级由隔离自动化测试覆盖。在线图库没有在用户真机上逐个点开确认，但其只读首选目录 SQL/回退禁用、首选不可用与目录提升均有真实 SQLite/真实文件/真实 HTTP 测试。App 1.7 (8) 的 UI 文案为编译后 APK；详见[App 验证第 15 节](../../phoneApp/docs/VERIFICATION.md)。
+
+### 11.5 后续补充：补齐受阻提示列出具体文件
+
+- 用户反馈 App 只显示“有 1 个目录副本暂未完成：没有可读取的已校验源副本…”而无法知道是哪个文件。旧 `deriveBackfillAttention` 确实只取第一条 `last_error_message` 并把行数放在开头，SQL 也只 JOIN 目录表，没有读取媒体名。
+- 现 `deriveBackfillAttention` 查询增加 `media.album_name/original_name`，按 `media_id + 图集/文件名` 分组并列出每个文件的受影响目录和最近原因；一次最多逐项列 8 个文件，超出会显示“另有 N 个文件未逐一列出”。失败记录选择条件由“当前恰为 FAILED 且 next_attempt_at 非空”改为“当前未 VERIFIED 且 attempts > 0 且有 last_error_code”：因此同一文件从 FAILED 被再次领取进入 PENDING/COPYING 时仍留在列表里，不会出现用户看到的数量从 4 变 1、文件跟着跳的情况；变为 VERIFIED 才移出。无 schema、API 字段或 App 协议变化。
+- 实际补齐完成后，生产计划存有 4 条受阻记录，聚合为两条文件：`Camera/IMG20261221082854.heic`、`Camera/IMG20261221082908.heic`；每条指向备份盘1、备份2，原因为“没有可读取的已校验源副本，无法完成该目录的补齐”。更新后的提示正文包含这两个完整 `图集/文件名`、两个受影响目录和重试提示，管理员可据此定位手机原文件；自动化新增两个受阻媒体均不可用目标的回归，核对完整逐项正文。
+- 该阶段 `npm run verify` **13 个测试文件、42 项全部通过**，当时只改后端错误提示并重新加载；后续异常自动收尾又更新后端与设置页文案，最终 43 项、重建 APK 见第 12 节。
+
+## 12. 2026-12-23 补齐收尾规则：只剩异常文件即结束、记日志并自动失效
+
+### 12.1 规则与实现
+
+- 用户要求：其它文件补齐后，若只剩异常文件，不再让设置长期生效；把异常整理进日志，本轮视为结束并自动失效。原实现只有 `countMissing === 0` 才完成，任何 `NO_SOURCE`/离线副本都会让计划永久 `RUNNING`；虽然 `attentionMessage` 能列文件名，但最终没有终态日志。
+- `countMissingForBackfill` 替换为索引集合查询 `countRemainingForBackfill`：同时取得 `missing`（未 VERIFIED 的媒体×启用目录对）和 `failed`（`state='FAILED' AND attempts>0` 的启用副本数）。只有 `missing > 0 && failed === missing` 才视为“只剩异常”；只要仍有 PENDING、COPYING 或尚未尝试的普通副本就不结束。正在重试中（COPYING）的失败项也不算已确定异常，会等它成功或再次失败后再判断。
+- 收尾调用既有 `finalizeOperationInTx` 并增加内部选项 `finalizedWithExceptions`：对每个未完成媒体，`doubtful.reason` 写入所属图集、已校验/启用目录数、失败目录的 `displayName` 和具体最近错误；任务项改 `DOUBTFUL`，operation 诚实保持 `PARTIAL`（有部分成功）或 `FAILED`，不计入 `success_count`。日志 notes 写明“本轮已结束，不会继续自动重试”“异常目录副本数”“已校验副本保留”“须重新选择起点”。
+- 仅停止补齐拥有的失败重试：`stopFailedBackfillRetriesInTx` 把当前补齐计划相关失败副本的 `next_attempt_at` 清空；若同一媒体仍被某个活动普通操作/手动重试需要，则保留其正常重试计划，不越权取消。计划 `COMPLETED`、`attention_message=NULL`、控制 `enabled=0`、`invalidated_start_at=start_at`、日志写入与终态操作在同一 SQLite 事务；之后工作线程没有活动需求不会再领取这些副本。重新修好目录不会自动复活旧计划，必须用新的 `startAt` 建新计划。
+- 没有启用目录时仍保持运行并提示配置；用户关闭/管理员取消仍为 `CANCELLED`。没有新增表/列或 HTTP 字段；App 仍读取同一 LogDto。设置页依据 `lastResult.doubtful` 区分“已完成（已失效）”与“已结束 · 有异常”，并避免警告文字重复两次。
+
+### 12.2 真实生产数据收尾核验
+
+- 重启加载最终后端后，原来持续生效的生产计划 `a54dc75b-c053-43ab-87d2-1b17def08a58` 立即按新规则收尾：`backfill_plans.state=COMPLETED`、`finished_at=1798023787173`、`attention_message=NULL`；`backfill_controls.enabled=0`，`invalidated_start_at=1797944400000`（与原 `start_at` 相同）。
+- operation `cce5f4cf-65fd-4fbb-881f-2ede75493f01` 为 `PARTIAL`，hint“部分媒体未完成，详见日志。”；operation_items 为 **4,946 DONE + 2 DOUBTFUL/NO_SOURCE**。replica 最终为 **9,892 VERIFIED + 4 FAILED/NO_SOURCE**，4 条失败副本的 `next_attempt_at` 均为 NULL；等待数秒及后续观察未再自动重试或新增第二个补齐日志。
+- 本轮永久 `backup_logs(kind=backfill)` 实际生成 1 条：`success_count=4946`，`doubtful` 为 2 项（`IMG20261221082908.heic`、`IMG20261221082854.heic`），每项 reason 明文包含 `图集「Camera」`、`已校验 0/2 个目录`、`未完成目录：备份盘1：...；备份2：...` 及 `NO_SOURCE` 原因；notes 记录“有 2 项补齐异常未完成…本轮已结束，不会继续自动重试”“有 4 个异常目录副本未能补齐…”以及重新开启提示。两文件仍不在任一备份目标，绝未假报成功。
+- 收尾后 Node 进程 CPU 3 秒增量约 0.047 秒、工作集约 70 MiB，健康检查正常；原已验证的 9,892 份副本及用户文件未改动。用户若要完成这两份，仍需从手机重新上传原文件；本轮结束后应重新选择日期和时间开启新一轮补齐。
+
+### 12.3 自动化回归
+
+- `npm run verify` 最终 **13 个测试文件、43 项全部通过，0 失败 / 0 跳过**。`test/backfill.test.ts` 从 3 增至 4 项：原“不可用目标一直运行到修复”不符合新需求，替换为①仅剩离线目标失败副本时计划立即 `COMPLETED`、自动失效、旧时间再开启 409、日志成功数/有疑惑明细/notes 正确、失败副本 `next_attempt_at=NULL` 且不重试，修复目录后只有新起点才重新补齐成功；②两个受阻文件（同为 `Camera`，新增盘 C 离线）都逐项进入同一异常日志并核对图集、目录、原因；另保留并改造成确定性运行中管理员取消/CSRF 回归。在线首选源和前台优先等既有测试继续通过。
+- 这些故障均为真实临时目录离线注入和真实 SQLite/文件状态检查，不是 mock；用户生产库仅做上述新规则的真实收尾验证，未删除文件或伪造修复。
+
+## 13. 2026-12-23 晚：补齐期间在线图库卡顿/疑似断连
+
+### 13.1 复现与根因
+
+- 用户反馈旧文件补齐时 App 在线图库加载很慢，甚至显示服务器连接失败。只读观察当时生产进程：三份启用目录都指向同一块 C: 盘，补齐处于 `RUNNING`；Node 进程持续占满一个以上 CPU 核，`/health` 连续 30 次平均 **115.7 ms**、最大 **347.1 ms**（此前另一组 20 次平均 99.9 ms、最大 407 ms，空闲基线约 13–15 ms）。这会让手机侧有限超时的连接表现为终端网络错误；不是鉴权、旧缩略图或数据库数据丢失。
+- **在线目录是 O(整库文件数) 的同步/异步文件操作风暴。** 每次 `listAlbums` 读 5,046 条，`getAlbumMedia(Camera)` 读 4,138 条；每个请求先跑两条全库 DB 查询，再对每条的每个候选做 `lstat → open → fstat → 1 字节 read → realpath → 两次 lstat → close`。即使只返回 60 条，也要检查整本相册；App 滚动再请求下一页时又全部重来。补齐占着磁盘时这些物理检查被拖长，等于每页自带数千次小 I/O。生产只读调用原实现测得图集目录约 **598–641 ms**、Camera 首 60 项约 **425–428 ms**。
+- **复制 Worker 的轮询在空转高优先级 SQL。** 补齐最多占 `globalCopyConcurrency-1=3` 槽，但进程总并发上限是 4；Worker 每 100 ms 醒来后因 3<4 仍先执行 foreground `claimNextReplica`。该查询对约 4,000 条到期副本反复执行两张关联表的存在性检查、CASE 优先级和临时 B-tree 排序，返回空也需约 8 ms（加索引前同一只读库约 65 ms）；每个完成事件还有多个 `wake` 叠加，所以事件推进越快、主线程越被调度 SQL 占满。主线程 CPU 火焰采样把最大热点定位到 `claimNextReplica`。
+- **几个每事件重算的查询也选错索引或可省略。** `deriveBackfillAttention` 每次成功都扫描全补齐任务并按媒体/目录联表排序，即使实际只有少数失败也约 50 ms；`countRemainingForBackfill` 用 `replicas_due` 物化一万多 VERIFIED 行，约 11–14 ms/次；`sourceCandidates` 虽只查一份媒体的 2–3 个副本，却选 `replicas_due(state)` 扫全库 VERIFIED（约 10 ms/次）。这些同步 SQLite 工作与 HTTP 请求共用 Node 主线程。
+- 方案保留补齐正确性、文件字节、副本状态、App API/DTO 和两个备份盘的只读语义；不改缩略图内容/缓存，不做“假成功”，也不靠简单把后台并发降为零。
+
+### 13.2 实现
+
+- **目录页只验证目录项；字节入口仍严格验单文件。** `LibraryService` 的目录请求仍每次重新验证首选目标根的真实路径、类型与图集目录，然后 `readdir(withFileTypes)` 确认 `original_name` 当前是普通文件且非符号链接；移除 `loadRecords` 的第二次“所有候选行”查询，并把媒体查询改为从 `replicas` 的 `(target_id,state)` 索引驱动。返回字段、排序、游标、图集计数、首选盘/不回退规则不变。真正读取缩略图/原文件仍调用原来的单文件 `openFirst`：lstat/open/fstat/探针/realpath/lstat、流式完整 SHA 校验都保留。原先的目录级 503、空库不冒充、符号链接/联接点拒绝也保留；新增回归把已校验正式文件换成同名目录，列表立即隐藏，恢复普通文件后立即可见。
+- **只添加两个覆盖索引，迁移 v3/v4。** v3 `operation_items(media_id,action,operation_id)` 让前台/补齐判定不再为每个到期副本回表；v4 `replicas(media_id,target_id,state)` 给“取一个媒体的副本”稳定命名索引，避免误扫全库 VERIFIED。它们只影响查询计划，无表/列/文件/状态变更。
+- **把稳定态的“空轮询”改为事件驱动。** `ReplicationWorker` 合并重复 `wake`、按 `workerPollMs`（默认 250 ms，主要发现到期重试）轮询；新上传/完成仍立即唤醒。到补齐上限后已领取的 backfill 不再继续检查前台槽；真正领用后台副本时复用“同一同步检查已确认前台无待办”的结果，减少重复反关联，而直接调用仍保持严格前台排除。`tickBackfill` 只有实际扫描/对账了变化才唤醒 Worker。
+- **减少失败提示的重复聚合。** 维护 `backfillAttentionDirty`：仅在初始化/目录对账、副本失败、重试成功（attempts>1）等失败集合真的变化时重算；普通首次成功不再付约 50 ms 的提示扫描。失败仍即时展示文件和原因，重试成功仍移除对应项，最终异常日志仍完整写入（第 12 节规则不变）。
+- **README/API_CONTRACT 已同步目录枚举的语义**：目录页确认“当前目录项存在且类型正确”用于浏览导航；单文件权限/大小变化或打开窗口替换，由缩略图/原文件请求严格拒绝并返回媒体不可用。不会把列出状态或缓存缩略图当作原文件成功/备份成功。
+
+### 13.3 本机最终验证
+
+- 最终构建部署到本机 8787（最终 PID 20116；运行在 `node dist/server.js`，无调试端口），自动应用 v3、v4。生产库补齐期间最终一轮采样：`/health` 30 次平均 **21.6 ms**、最小 14.9 ms、首次最大 73.2 ms；补齐已自然收尾后的 30 次平均 **17.0 ms**、最小 12.1 ms。相较修复前同一积压采样平均 115.7 ms，约降低到 **1/5 左右**。结束时空闲 5 秒进程 CPU 增量 **0.125 s**、工作集约 **69.7 MiB**，服务仍由 0.0.0.0:8787 正常监听。
+- 同机只读调用最终 `LibraryService`（不写生产文件）：补齐运行尾段图集目录连续约 **47–67 ms**、Camera 首 60 项约 **39–50 ms**；收尾后各自中位约 **50 / 39 ms**；原实现对照约 **600 / 425 ms**，约 **10 倍**改善。此处是只读文件系统+SQLite 服务层计时，不含手机 Wi-Fi、Coil 解码和网络；未在真机本轮重新逐项操作截图。API 仍用真实 HTTP 自动化测试，且生产 `/health` 连续 HTTP 请求正常。
+- 在部署后的同一补齐进程窗口，按 `replicas.verified_at` 统计的最近 60 秒完成副本从修复前约 **76 份/0.82 GB（约 13 MiB/s）** 提高到尾段约 **1,086 份/12.94 GB（约 206 MiB/s）**；文件大小、重试、采样分钟不同，数字仅说明大量原本耗在主线程的调度不再拖慢实际复制，不是机器或所有文件的吞吐承诺。
+- 用户的新一轮生产补齐最终自然结束：计划 `33cc9be4-0e0c-48ad-a3a7-50a501542242` 在 `finished_at=1798028267272` 为 `COMPLETED`，控制 `enabled=0`、`invalidated_start_at=start_at=1798023600000`。最终 `replicas`：**15,138 VERIFIED、6 FAILED、0 PENDING/COPYING**；6 FAILED 全是既有缺失的 `Camera/IMG20261221082854.heic`、`Camera/IMG20261221082908.heic` 在三个启用目录的 `NO_SOURCE`。本轮补齐日志 `success_count=5046`、`doubtful` 逐项列出这两个文件及三个目录缺源原因，不把异常计入成功；没有伪造/补出文件。补齐开关已按规则失效，两个文件仍需用户从手机重新上传原始字节。
+- `npm run verify` 最终 **13 个测试文件、44 项全部通过，0 失败 / 0 跳过**；严格 typecheck/生产构建通过。新增 `library.test.ts` 1 项为独立回退测试，其余在线图库 11 项、补齐 4 项、前台优先和恢复/校验/日志等全部通过。后端源码和该轮文档变更仍只在本地工作区，未 commit/push/发布 Release；App 1.7 (8) APK 未在本轮改动，因为接口和 App 代码无需变更。
+
+## 14. 2026-12-23 晚：删除旧文件补齐疑惑，后续不再重复
+
+### 14.1 场景与持久化语义
+
+- 用户在服务器侧删除了已经上传的图片，后续补齐在新增目录上无源可读，于是每轮结束都把该文件列入“有疑惑”。原有补齐失败记录只在一轮结束后清空重试计划；下一个新起点仍会重新登记同一媒体并再次失败，缺少一个“此文件不要再由旧文件补齐处理”的持久决定。
+- `GET /api/v1/settings/backfill` 新增顶层 `doubtful:[{mediaId, albumName, originalName, reason}]`，只列**最新计划当前仍可处理的疑惑**。它与永久日志的 `lastResult.doubtful`（原始 `name/reason` 快照）分离：删除疑惑不改写日志，也不把历史失败伪装成成功。
+- 新增 `DELETE /api/v1/settings/backfill/doubtful/{mediaId}`；管理页对应 `DELETE /api/v1/admin/backfill/doubtful/{mediaId}`，必须 Cookie + CSRF。删除时写入 `backfill_exclusions`（媒体、图集/原名、确认时间、有效位、确认来源计划），不是删除备份文件或副本行。后续所有补齐计划在登记操作项、领取副本、集合对账、缺口/失败计数、注意力提示中都排除仍有效的项；因此不会再反复生成同一个疑惑。
+- 如果删除发生在最新计划已结束之后，只将该媒体排除出未来计划并让当前 DTO 不再返回；性能计数忽略它，后续新计划会直接完成并记“没有需要补齐的旧文件”。若仍有活动任务项（异常收尾前的窗口），同事务移除该项并刷新操作，防止最终异常日志再次写回。
+- **边界**：这是删除“旧文件补齐待办”，不是删除服务端原文件、缩略图、历史日志或全部副本。已存在的 VERIFIED 副本仍按原规则可读；`status` 仍诚实显示覆盖不足，只有实际可读的副本参与在线图库。重复删除同一条幂等返回原 DTO 形状；不存在或不是当前可处理疑惑返回 `404 NOT_FOUND`。
+- 只有用户明确从手机重新上传并通过完整校验，或重新备份/重试该媒体，才把有效排除置为失效（`active=0`，保留来源计划的确认，避免旧历史条目在“重新上传后、下一轮开始前”又复活）。之后新计划若再失败，是新出现的疑惑，可以再次删除。这样既保证“不重复”，也允许用户恢复已被删除的文件后重新纳入补齐。
+
+### 14.2 实现位置与兼容性
+
+- `database.ts` v5 `backfill-doubtful-exclusions` 只新增 `backfill_exclusions` 表与 `operation_items(operation_id,state,media_id)` 查询索引，不改旧表/旧行；`types.ts` 扩展 `BackfillDto`；`backup-service.ts` 负责当前疑惑查询、确认、持久排除、计数/对账/Worker 领取过滤、重新上传/显式重试恢复；`http.ts`、`admin-service.ts` 与 `admin.html` 提供 App 和管理页操作。
+- 旧版 App 的 JSON 解析忽略未知顶层字段，新增 API 是向后兼容的扩展；新 App 仍可连接旧后端（缺失 `doubtful` 默认空，只是没有删除按钮）。首次用新版本打开旧库会在事务中升级到 schema v5，生产数据备份后原地迁移。
+- 目录页/原文件严格校验、补齐全量约束、成功数口径、定时失效和日志永久性均未放宽；删除后手机在线图库不会读到已删除的文件，旧 `lastResult` 也不会被篡改。
+
+### 14.3 自动化与真实界面验证
+
+- 新增两项真实 SQLite/真实目标字节的补齐回归：① 上传后从两个服务器目录删掉正式文件，再新增第三目录触发 `NO_SOURCE`，确认出现一条当前疑惑；删除后检查 `doubtful=[]`、旧 `lastResult` 字节不变、无文件/副本被删、副本 attempts 不变、无权限调用 401、管理写无 CSRF 403、重复删除幂等、不存在 ID 404；再用新起点运行补齐，日志 `successCount=0, doubtful=[]` 并提示无需要补齐，旧日志仍是唯一有疑惑的新旧记录。② 删除后从手机重新上传并添加新目标，确认旧确认记录不再显示（`active=0/source_operation_id` 保留）；下一轮能复制新目标且无异常；若源文件之后再次被删，新计划仍可产生新的可删除疑惑。
+- 最终后端 `npm run verify`：**13 个测试文件、46 项全部通过，0 失败 / 0 跳过**，严格 typecheck 与生产构建通过。Android `testDebugUnitTest + assembleDebug + lintDebug`：**13 个套件、57 项 JVM 测试通过，0 failures / 0 errors / 0 skipped；lint 0 errors / 12 warnings**（11 个依赖新版本提示 + 1 个既有 lint 工具提示），具体 APK 与模拟器验证见[手机验证第 18 节](../../phoneApp/docs/VERIFICATION.md)。
+- Android 37 模拟器上通过隔离的 8799 后端实际完成一次“初始上传 → 服务器目标文件删除 → 触发补齐 → 旧文件补齐显示 1 条待处理疑惑 → 点击删除并确认 → 当前疑惑消失、状态转为已完成（已失效）、历史仍保留”的完整界面验证。随后同一 App 凭证直接 GET 该实例 `doubtful=[]`，再次 PUT 新起点补齐后得到 `plan.state=COMPLETED, successCount=0, lastResult.doubtful=[], doubtful=[]`；数据库排除记录存在，原历史日志仍有 1 条有疑惑。截图见手机侧第 18 节。
+
+### 14.4 本机生产部署核验
+
+- 部署前停止进程 20116 并把生产 `data/` 整体备份到 `C:\Users\xf\AppData\Local\Temp\imageback-before-doubt-delete-20261223-204733`；启动新构建为 **PID 22456**（`C:\Apps\NodeJs\node.exe dist/server.js`，`0.0.0.0:8787`），自动迁移到 **schema v5**，`/health` ready=true。未删除生产数据库已有行或备份文件。
+- 本机生产只读核验：当前 **15,138 VERIFIED、6 FAILED**，补齐控制关闭，最新计划 `COMPLETED`，新 `backfill_exclusions` 为 0（本次没有替用户擅自点删除）；顶层 `doubtful` 正好返回当前两条 HEIC 疑惑（带真实 mediaId/图集/原名/原因），历史 `lastResult.doubtful` 仍为原来的两条。部署后 30 次 `/health` 平均 15.5 ms、最小 12.1 ms；进程工作集约 66 MiB、5 秒 CPU 增量 0.141 s，监听端口正常。
+- 新构建的后端与 Android APK 均只在本地，未 commit/push/上传 GitHub Release。真机没有重装或操作，界面验收在模拟器隔离数据完成；没有替用户对外部删除的文件捏造内容、假报绿色或改写历史。

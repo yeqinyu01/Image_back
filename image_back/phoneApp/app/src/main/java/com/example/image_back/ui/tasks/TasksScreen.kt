@@ -94,7 +94,7 @@ fun TasksScreen(
             PageHeader(
                 kicker = "TRANSFER · 上传与结果",
                 title = "备份任务",
-                subtitle = "每次由你确认的任务都在这里。切换页面或锁屏不主动暂停；手动停止后需继续，系统回收后回来会自动续传。",
+                subtitle = "",
             )
         }
         if (state.operations.isEmpty()) {
@@ -108,12 +108,6 @@ fun TasksScreen(
                 )
             }
         } else {
-            item {
-                ToneBanner(
-                    icon = Icons.Rounded.Info,
-                    message = "每张原文件上传完成后立即校验，任务统计随服务器确认实时更新。“已上传”不等于“已校验”；只有所有启用目录都通过校验，该项才计入已校验并让相册变绿。",
-                )
-            }
             items(state.operations, key = { it.operation.localId }) { op ->
                 OperationCard(
                     op = op,

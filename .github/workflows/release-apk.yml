@@ -24,17 +24,19 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          APK="image_back/phoneApp/dist/image-back-debug.apk"
-          APP="image_back/phoneApp/app/build.gradle.kts"
-          NOTES="image_back/phoneApp/docs/releases/${RELEASE_TAG}.md"
           VERSION_PART="${RELEASE_TAG#v}"
           VERSION="${VERSION_PART%-build*}"
           BUILD="${VERSION_PART##*-build}"
+          APK="image_back/phoneApp/dist/qingyun-gallery-${VERSION}-release.apk"
+          APP="image_back/phoneApp/app/build.gradle.kts"
+          NOTES="image_back/phoneApp/docs/releases/${RELEASE_TAG}.md"
 
           test -f "$APK"
           test -f "$NOTES"
           grep -Fq "versionName = \"${VERSION}\"" "$APP"
           grep -Eq "^[[:space:]]*versionCode = ${BUILD}$" "$APP"
+          EXPECTED_SHA="$(sha256sum "$APK" | awk '{print $1}')"
+          grep -Fiq "$EXPECTED_SHA" "$NOTES"
           echo "APK release ${VERSION} (${BUILD}) matches the tag and notes."
 
       - name: Publish GitHub Release
@@ -43,12 +45,12 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          APK="image_back/phoneApp/dist/image-back-debug.apk"
-          NOTES="image_back/phoneApp/docs/releases/${RELEASE_TAG}.md"
           VERSION_PART="${RELEASE_TAG#v}"
           VERSION="${VERSION_PART%-build*}"
           BUILD="${VERSION_PART##*-build}"
-          TITLE="轻云图库 ${VERSION} (${BUILD}) · APK"
+          APK="image_back/phoneApp/dist/qingyun-gallery-${VERSION}-release.apk"
+          NOTES="image_back/phoneApp/docs/releases/${RELEASE_TAG}.md"
+          TITLE="轻云图库"
 
           gh release create "$RELEASE_TAG" "$APK" \
             --verify-tag \
@@ -62,14 +64,17 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          APK="image_back/phoneApp/dist/image-back-debug.apk"
+          VERSION_PART="${RELEASE_TAG#v}"
+          VERSION="${VERSION_PART%-build*}"
+          APK="image_back/phoneApp/dist/qingyun-gallery-${VERSION}-release.apk"
+          ASSET_NAME="$(basename "$APK")"
           VERIFY_DIR="$RUNNER_TEMP/verified-release"
           mkdir -p "$VERIFY_DIR"
 
           gh release download "$RELEASE_TAG" \
-            --pattern image-back-debug.apk \
+            --pattern "$ASSET_NAME" \
             --dir "$VERIFY_DIR"
-          DOWNLOADED="$VERIFY_DIR/image-back-debug.apk"
+          DOWNLOADED="$VERIFY_DIR/$ASSET_NAME"
           EXPECTED_SHA="$(sha256sum "$APK" | awk '{print $1}')"
           ACTUAL_SHA="$(sha256sum "$DOWNLOADED" | awk '{print $1}')"
           test "$ACTUAL_SHA" = "$EXPECTED_SHA"
@@ -82,7 +87,7 @@ jobs:
           {
             echo "release_tag=${RELEASE_TAG}"
             echo "release_url=${RELEASE_URL}"
-            echo "asset_name=image-back-debug.apk"
+            echo "asset_name=${ASSET_NAME}"
             echo "asset_count=${ASSET_COUNT}"
             echo "asset_size=$(stat -c%s "$DOWNLOADED")"
             echo "asset_sha256=${ACTUAL_SHA}"

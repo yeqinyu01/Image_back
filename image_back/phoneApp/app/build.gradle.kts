@@ -15,8 +15,8 @@ android {
         applicationId = "com.example.image_back"
         minSdk = 23
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 10
+        versionName = "1.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

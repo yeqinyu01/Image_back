@@ -172,6 +172,16 @@ data class BackfillDto(
     val updatedAt: Long = 0,
     val plan: BackfillPlanDto? = null,
     val lastResult: LogDto? = null,
+    /** Current unresolved items of the latest plan; history lives in lastResult only. */
+    val doubtful: List<BackfillDoubtfulDto> = emptyList(),
+)
+
+@Serializable
+data class BackfillDoubtfulDto(
+    val mediaId: String = "",
+    val albumName: String = "",
+    val originalName: String = "",
+    val reason: String = "",
 )
 
 @Serializable

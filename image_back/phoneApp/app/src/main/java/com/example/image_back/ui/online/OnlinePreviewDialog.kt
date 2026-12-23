@@ -2,6 +2,7 @@ package com.example.image_back.ui.online
 
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -33,8 +36,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,6 +49,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -69,6 +75,7 @@ import com.example.image_back.domain.OnlineMedia
 import com.example.image_back.util.formatBytes
 import com.example.image_back.util.formatDateTime
 import com.example.image_back.util.formatDuration
+import kotlinx.coroutines.delay
 
 /**
  * Full-screen read-only preview for an online original. No button in this
@@ -78,12 +85,41 @@ import com.example.image_back.util.formatDuration
 @Composable
 fun OnlinePreviewDialog(
     item: OnlineMedia,
+    images: List<OnlineMedia>,
     albumName: String,
     session: OnlineMediaSession,
     saveEnabled: Boolean,
+    hasMoreMediaPages: Boolean,
+    loadingMoreMedia: Boolean,
+    onLoadMoreMedia: () -> Unit,
     onDismiss: () -> Unit,
-    onSaveOriginal: () -> Unit,
+    onSaveOriginal: (OnlineMedia) -> Unit,
 ) {
+    var chromeVisible by remember { mutableStateOf(true) }
+    val isImage = item.mediaKind == MediaKind.IMAGE
+    val imagePages = remember(images, item.mediaId, isImage) {
+        if (isImage) images.filter { it.mediaKind == MediaKind.IMAGE }.ifEmpty { listOf(item) } else emptyList()
+    }
+    val pagedItems = if (isImage) imagePages else listOf(item)
+    val pagerState = rememberPagerState(
+        initialPage = if (isImage) previewPageFor(imagePages, item.mediaId) else 0,
+        pageCount = { pagedItems.size },
+    )
+    val current = pagedItems.getOrElse(pagerState.currentPage) { item }
+    LaunchedEffect(
+        isImage,
+        chromeVisible,
+        pagerState.settledPage,
+        imagePages.size,
+        hasMoreMediaPages,
+        loadingMoreMedia,
+    ) {
+        if (isImage && !chromeVisible && hasMoreMediaPages && !loadingMoreMedia &&
+            pagerState.settledPage == imagePages.lastIndex
+        ) {
+            onLoadMoreMedia()
+        }
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -97,97 +133,112 @@ fun OnlinePreviewDialog(
                 .background(Color(0xFF0B1520))
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
-            Row(
-                Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "关闭在线预览", tint = Color.White)
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        item.originalName,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "$albumName · ${item.mediaKind.label} · ${formatBytes(item.sizeBytes)}" +
-                            if (item.mediaKind == MediaKind.VIDEO && item.durationMs != null) {
-                                " · ${formatDuration(item.durationMs)}"
-                            } else "",
-                        color = Color.White.copy(alpha = 0.68f),
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Surface(
-                    color = Color.White.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.padding(end = 8.dp),
+            if (chromeVisible) {
+                Row(
+                    Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        "在线只读",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭在线预览", tint = Color.White)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            current.originalName,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "$albumName · ${current.mediaKind.label} · ${formatBytes(current.sizeBytes)}" +
+                                if (current.mediaKind == MediaKind.VIDEO && current.durationMs != null) {
+                                    " · ${formatDuration(current.durationMs)}"
+                                } else "",
+                            color = Color.White.copy(alpha = 0.68f),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        color = Color.White.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.padding(end = 8.dp),
+                    ) {
+                        Text(
+                            "在线只读",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        )
+                    }
                 }
             }
             Box(
                 Modifier.weight(1f).fillMaxWidth().background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
-                if (item.mediaKind == MediaKind.IMAGE) {
-                    OnlineZoomableImage(item, session)
+                if (isImage) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize(),
+                        userScrollEnabled = !chromeVisible,
+                        key = { page -> imagePages[page].mediaId },
+                    ) { page ->
+                        OnlineZoomableImage(
+                            item = imagePages[page],
+                            session = session,
+                            onTap = { chromeVisible = !chromeVisible },
+                        )
+                    }
                 } else {
-                    OnlineVideoStage(item, session)
+                    OnlineVideoStage(current, session)
                 }
             }
-            Column(
-                Modifier.fillMaxWidth().background(Color(0xFF132130)).padding(horizontal = 18.dp, vertical = 12.dp),
-            ) {
-                Text(
-                    if (item.mediaKind == MediaKind.VIDEO) {
-                        "视频按需缓冲播放，不先下载整段。设备不支持该编码时仍可保存原文件。"
-                    } else {
-                        item.dateAddedMs?.let { "媒体记录时间：${formatDateTime(it)}。可双指缩放查看。" }
-                            ?: "原图按需读取，可双指缩放查看。"
-                    },
-                    color = Color.White.copy(alpha = 0.72f),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(9.dp))
-                Button(
-                    onClick = onSaveOriginal,
-                    enabled = saveEnabled,
-                    modifier = Modifier.fillMaxWidth(),
+            if (chromeVisible) {
+                Column(
+                    Modifier.fillMaxWidth().background(Color(0xFF132130)).padding(horizontal = 18.dp, vertical = 12.dp),
                 ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("保存原文件到手机")
+                    Text(
+                        if (current.mediaKind == MediaKind.VIDEO) {
+                            "视频按需缓冲播放，不先下载整段。设备不支持该编码时仍可保存原文件。"
+                        } else {
+                            current.dateAddedMs?.let { "媒体记录时间：${formatDateTime(it)}。可双指缩放查看。" }
+                                ?: "原图按需读取，可双指缩放查看。"
+                        },
+                        color = Color.White.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    Button(
+                        onClick = { onSaveOriginal(current) },
+                        enabled = saveEnabled,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("保存原文件到手机")
+                    }
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "只读查看不会自动保存；点了保存并确认后，原文件才会写入对应系统图集。",
-                    color = Color.White.copy(alpha = 0.58f),
-                    style = MaterialTheme.typography.labelSmall,
-                )
             }
         }
     }
 }
 
 @Composable
-private fun OnlineZoomableImage(item: OnlineMedia, session: OnlineMediaSession) {
+private fun OnlineZoomableImage(
+    item: OnlineMedia,
+    session: OnlineMediaSession,
+    onTap: () -> Unit,
+) {
     val context = LocalContext.current
-    var scale by remember(item.mediaId) { mutableFloatStateOf(1f) }
+    val scaleState = remember(item.mediaId) { mutableFloatStateOf(1f) }
+    var scale by scaleState
     var offset by remember(item.mediaId) { mutableStateOf(Offset.Zero) }
     var boxSize by remember(item.mediaId) { mutableStateOf(IntSize.Zero) }
     var loading by remember(item.mediaId) { mutableStateOf(true) }
     var failed by remember(item.mediaId) { mutableStateOf(false) }
+    var attempt by remember(item.mediaId) { mutableIntStateOf(0) }
     val gesture = rememberTransformableState { zoomChange, panChange, _ ->
         val next = (scale * zoomChange).coerceIn(1f, 5f)
         val maxX = ((next - 1f) * boxSize.width) / 2f
@@ -198,19 +249,40 @@ private fun OnlineZoomableImage(item: OnlineMedia, session: OnlineMediaSession) 
         )
         scale = next
     }
+    LaunchedEffect(item.mediaId, failed, attempt) {
+        if (failed && attempt < ORIGINAL_IMAGE_RETRY_LIMIT) {
+            delay(250L * (attempt + 1))
+            attempt += 1
+            failed = false
+            loading = true
+        }
+    }
     Box(
-        Modifier.fillMaxSize().clipToBounds().onSizeChanged { boxSize = it }.transformable(gesture),
+        Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { boxSize = it }
+            // At 1x, one-finger pans belong to the pager. Once zoomed, the
+            // image consumes pans so the user can inspect the enlarged photo.
+            .transformable(gesture, canPan = { scaleState.floatValue > 1f })
+            .pointerInput(item.mediaId) { detectTapGestures(onTap = { onTap() }) },
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
             // The original loader is configured with disk caching disabled.
-            model = ImageRequest.Builder(context).data(item.contentUrl).build(),
+            model = ImageRequest.Builder(context)
+                .data(item.contentUrl)
+                .memoryCacheKey("${item.mediaId}:$attempt")
+                .build(),
             imageLoader = session.originals,
             contentDescription = "在线图片：${item.originalName}，可双指缩放",
             contentScale = ContentScale.Fit,
             onLoading = { loading = true; failed = false },
             onSuccess = { loading = false; failed = false },
-            onError = { loading = false; failed = true },
+            onError = {
+                loading = false
+                failed = true
+            },
             modifier = Modifier.fillMaxSize().graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -226,6 +298,8 @@ private fun OnlineZoomableImage(item: OnlineMedia, session: OnlineMediaSession) 
         }
     }
 }
+
+private const val ORIGINAL_IMAGE_RETRY_LIMIT = 2
 
 @Composable
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

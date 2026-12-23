@@ -361,3 +361,140 @@
 - 视觉验收在 360dp 宽度的 Android 37 AVD 完成，没有覆盖其它屏幕密度/折叠屏/大字体/横屏全页、厂商 ROM 或真机；字体的中文全字库由 Ma Shan Zheng 自带，缺失字形仍由 Android 回退。在线/日志截图的数据为临时隔离后端生成，并非生产 8787 或用户数据。
 - 风格参考是设计方向，不是像素级临摹：保留了五个 Tab 与全部功能信息，因此不会照搬参考图的误生成文字/错误计数；在无图片或不同系统字体渲染下外观会随内容变化。未实现动态壁纸、视差动画或复杂转场；仅保留系统交互、加载进度与易读状态反馈。
 - 截图在 `docs/screenshots/30`–`36`，设计令牌见 [UI_STYLE.md](UI_STYLE.md)。2026-12-22 已将本轮代码推送到 `main`（`71554bf`），创建并推送 annotated tag `v1.6-build7`（标签对象 `8c10b561885c487b4759ac9d95a7bf2e9a9caf15`），由仓库 [Release APK 工作流](../../../.github/workflows/release-apk.yml) 成功发布 [轻云图库 1.6 (7) · APK](https://github.com/yeqinyu01/Image_back/releases/tag/v1.6-build7)。工作流从 GitHub Release 回读的唯一附件 `image-back-debug.apk` 为 **29,215,873 字节**、SHA-256 `4196c34d79de8d881bcaaed9087edddaeb79af9f88e69bc0321cf492b1099780`，与本地 `dist` APK 一致；远端 annotated receipt tag `release-verified/v1.6-build7`（对象 `2abbe74d39e9e635ea9c299431861a739a9b6699`）记录 `asset_count=1` 及相同大小/摘要。发布标签固定指向 `71554bf`，发布后仅追加本条文档记录，不改已发布 APK。
+
+## 15. 2026-12-23 补齐性能与在线读取修复（最终 1.7 (8)）
+
+### 15.1 真机反馈与修复对应
+
+- **补齐缓慢、补齐时前后端都卡**：根因是后端 `tickBackfill` 每约 250 ms 对整个补齐操作逐项重算，并对“每个任务项 × 每个启用目录”逐条 SELECT 副本，另外每完成一份副本又重新载入整个补齐操作。4,948 个媒体、2 个启用目录时，仅补齐稳态调度就持续占满 Node 主线程；`/health` 修复前平均 568.7 ms（p50 520.2 ms），补齐完成日志按已完成字节粗算只有约 1.85 MiB/s。后端改为事件驱动：副本完成/失败只重算对应媒体的一个任务项，只有启动恢复、新计划、目录集合变化、新上传提交或撤销副本时才做一次 SQL 集合对账和全量重建；完成计数改用索引集合计数。补齐的安全校验、原子提交、失败退避和持久化状态口径不变。详见[后端验证第 11 节](../../backEnd/docs/VERIFICATION.md)。
+- **在线图库在补齐时无法加载**：除后端主线程被调度占满外，原在线读取还会把各启用目标的副本加入候选，并按最近校验时间优先选择，导致刚补齐到备份盘2的条目去读正在被写入的盘。现已固定只读第一个未移除备份目录（`created_at,rowid` 升序）；SQL 在查询层过滤该 `target_id`，目录、缩略图、原件与 Range 均不回退到备份镜像。停用但未移除的首选仍可读，只有移除首选后才由下一个目录接手；首选目录不可用时返回可重试 `TARGET_UNAVAILABLE`，不会从第二盘悄悄补结果。`test/library.test.ts` 已改用新语义覆盖无镜像回退、首选不可用、停用首选、移除后提升下一目录。
+- **补齐时上传到备份盘2一直等待**：原复制 Worker 只按时间领取副本，4 个全局槽可以全部被旧文件补齐的大文件占住。Worker 现在先领新上传/普通复用/复核等前台副本，再考虑补齐；后台补齐并发上限为 `max(1, globalCopyConcurrency - 1)`，默认 4 即最多 3 个，始终留一个槽给前台。已开始的补齐大文件不会被抢占；新上传完成后可直接使用保留槽写备份盘2。`test/backfill-priority.test.ts` 用真实操作/副本验证前台副本优先、后台跳过同一媒体，并检查各全局并发的槽位上限。
+- **App 端**：在线图库标题说明、信息提示、空态与错误文案改为“第一个备份盘上的已校验副本”，不再声称任意一个副本可读；接口 URL/DTO、Room 数据库、上传/保存协议未变，v1.6 客户端连接修复后的后端也兼容。
+
+### 15.2 本机真实数据验证
+
+- 将新构建加载到用户本机 8787 后端（原进程重启一次）；SQLite 持久化计划/副本/日志与备份文件保留。修复前查询：4,948 媒体、69.88 GB，备份盘1 已全量，备份盘2 只完成约 1,563 份；Node 主线程约 1.01 核持续占满，健康检查平均 568.7 ms。
+- 重启后同一生产库补齐继续进行。重启后前 **72.9 秒** 新增校验 **766 份副本、16.65 GiB**，平均约 **234 MiB/s**；整个可恢复积压补完用了约 **301 秒**，新增校验 **3,373 份、44.34 GiB**，全程平均约 **150.7 MiB/s**。修复前诊断日志按已完成事件只有约 1.85 MiB/s，提升约 **81 倍**（按首段速度约 126 倍）；不同文件大小/磁盘状态速度会波动，以上是本机该轮实测，不是所有机器承诺值。
+- 补齐最忙阶段 `/health` p50 约 14–27 ms、p95 约 17–46 ms；可恢复积压结束后 p50 15.3 ms、p95 18.4 ms、平均 13 ms，Node 空闲约 0.11 核、工作集约 268 MiB。修复前健康检查平均 568.7 ms、p50 520.2 ms、p95 1.1 s；健康检查吞吐提升约 22–50 倍，补齐期间后端不再呈现之前动辄秒级的排队。
+- 最终副本状态：备份盘1 与备份盘2 各 **4,946 / 4,948 VERIFIED**，两份不可恢复的数据例外均为 `Camera/IMG20261221082854.heic` 与 `Camera/IMG20261221082908.heic`。这两份在备份盘1 的正式文件实际已不存在，备份盘2 也尚未有副本，staging 早先已清理；补齐尝试给出 `NO_SOURCE` 并继续退避提示。它们没有被假报成功或自动删除；若手机原文件还在，可从手机重新备份/上传恢复。此数据例外不是本轮新增缺失，也不应由补齐伪造空文件或复制未校验内容。
+- 离线/隔离验证不写用户目标：后端最终 `npm run verify` **13 个测试文件、43 项测试全部通过，0 失败 / 0 跳过**（含后续异常自动收尾与日志明细回归，见第 16 节）；调度微基准在副本库快照上稳态 tick 约 **0.14 ms**、每完成事件约 **6.3 ms**。原始实现还在其上每 tick 做 N+1 查询且每完成事件全量刷新；仅去掉 N+1 但保留每 tick 全量扫描的中间版本仍约 51 ms/tick。微基准不用于替代上面的真实吞吐测量。
+
+### 15.3 Android 构建与 APK（1.7 (8)）
+
+- 执行 `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain`：**BUILD SUCCESSFUL**；**13 个测试套件、56 项 JVM 测试通过，0 failures / 0 errors / 0 skipped**。lint **0 errors / 12 warnings**：仍为 11 条 `NewerVersionAvailable` 与 1 条 `ObsoleteLintCustomCheck`，没有新增告警。
+- `aapt2 dump badging` 核对最终 APK 为包名 `com.example.image_back`、应用标签「轻云图库」、**versionName 1.7 / versionCode 8**；`apksigner verify --verbose --print-certs` exit 0（v1/v2，Android Debug 证书）；`zipalign -c -P 16 4` exit 0。APK 从 `app/build/outputs/apk/debug/app-debug.apk` 复制到 [dist/image-back-debug.apk](../dist/image-back-debug.apk)：最终以第 16 节重建包为准；是 debug 签名的验收包，不是 release 签名发布物。
+- 本轮用户主要反馈后端行为，未再宣称真机 UI 全流程验收：在线文案为字符串与编译/JVM 回归；真实生产库上完成的是后端补齐性能、状态与健康检查验证。新上传优先/备份盘2槽位由隔离后端自动化队列测试覆盖，未在生产库替用户制造上传或改动用户手机。本轮不上传 GitHub Release；发布标签/附件生成需另行确认。
+
+### 15.4 后续补充：补齐受阻提示直接列出文件
+
+- 用户反馈只看到“有 1 个目录副本暂未完成”及原因，无法定位文件。后端 `attentionMessage` 现按 `图集/原始文件名` 分组，列出具体文件、受影响备份目录和原因；不以错误数代替明细。当前样例：`Camera/IMG20261221082854.heic` 与 `Camera/IMG20261221082908.heic`，分别指向备份盘1、备份2 的 `NO_SOURCE`。
+- 列入条件包含正在退避重试的副本（`attempts > 0` 且未 VERIFIED），因此 PENDING/COPYING/FAILED 状态切换时列表不会忽多忽少；成功 VERIFIED 后自动移除。一次最多列 8 个文件，更多时显示剩余数量。该阶段只改后端字符串；随后按用户要求改为“只剩异常即结束并写日志”，设置页结束态也更新，最终重建 APK 的哈希与验证见第 16 节。
+
+## 16. 2026-12-23 补齐只剩异常即结束并自动失效（最终 1.7 (8) 重建包）
+
+### 16.1 后端规则
+
+- 普通待复制/正在复制的副本全部处理完后，若剩余缺失副本全部已尝试且为 `FAILED`，本轮补齐就收尾：异常逐项写入永久日志的有疑惑，计划 `COMPLETED`，开关关闭，本轮起点写入失效时间。仍有 PENDING/COPYING 时继续处理，不提前结束；管理员取消仍独立。
+- 异常日志的每项含原始文件名，原因包含所属图集、已校验目录数、失败目录和具体原因；成功数只计已全部校验的媒体，异常项不计成功。补齐的失败重试调度被清空；修好目录后需要选择新的日期和时间另开一轮，旧计划不会复活。与 [后端验证第 12 节](../../backEnd/docs/VERIFICATION.md) 对应。
+
+### 16.2 设置页表现
+
+- `SettingsScreen.backfillDisplay` 现在同时查看 `lastResult.doubtful`：有异常时显示“已结束 · 有异常”，并说明本轮已结束、开关与时间已自动失效、异常项在最近结果/日志、不会继续自动重试；全部成功时才显示“已完成（已失效）”。进行中/未开启说明也改成“普通文件处理完即结束，仍失败的文件记入日志，不再无限重试”。
+- `BackfillStatusBlock` 的警告状态只渲染一次 `ToneBanner`，不再同时重复普通正文与警告正文；警告标题改为“补齐有异常，不会计为成功”。异常明细在最近结果摘要与完整日志页读取原服务器 `lastResult/log` DTO，不需要新增 App 协议字段。
+
+### 16.3 最终构建、APK 与真实收尾证据
+
+- 用户本机 8787 已加载最终后端：原运行计划按新规则结束，控制 `enabled=0`，起点自动失效；补齐日志写入 **successCount=4946、doubtful=2**（两个缺失 HEIC 各含两个失败备份目录及 `NO_SOURCE` 原因）；4 条失败副本 `next_attempt_at=NULL`，等待后未再重试，也未新增第二条补齐日志。已校验副本与用户目标文件保持原样。
+- 后端 `npm run verify` 最终 **13 个测试文件、43 项全部通过，0 失败 / 0 跳过**。Android 重新执行 `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain`：**BUILD SUCCESSFUL**；**13 个测试套件、56 项 JVM 测试通过，0 failures / 0 errors / 0 skipped**；lint 仍 **0 errors / 12 warnings**（11 `NewerVersionAvailable` + 1 `ObsoleteLintCustomCheck`）。
+- 再次复制到 [dist/image-back-debug.apk](../dist/image-back-debug.apk) 的最终 APK：**29,304,224 字节，SHA-256 `DEDD1F797F54A88D4CA0097F683F9218543D712590FC204CD071AA575B02E57B`**；`aapt2` 核对包名/标签/versionName 1.7/versionCode 8；`apksigner verify --verbose --print-certs` exit 0（v1/v2，Android Debug）；`zipalign -c -P 16 4` exit 0。它是 debug 签名验收包，不是 release 签名。
+- 本轮未在 Android 模拟器或真机重新截图/点击新的“已结束 · 有异常”文案；该文案及状态分支由编译、 lint 与现有 JVM 测试保障，后端通过真实生产数据收尾与 43 项自动化验证。APK 未提交、未推送，也未上传 GitHub Release。
+
+## 17. 2026-12-23 晚：补齐期间在线图库卡顿/疑似连接失败（仅后端修正）
+
+- 用户反馈旧文件补齐时 App 在线图库加载很慢，甚至显示网络连接失败。App 的在线页在该情况下收到的是 `IOException`/超时，因此文案为“网络连接不可用或连接中断”；真正原因是用户生产后端在补齐期间主线程 CPU 被在线目录逐文件检查和复制队列空轮询占满，`/health` 一度平均约 116 ms、最大 347 ms，不只受局域网带宽影响。App 未将超时伪装成功，保留已加载内存快照并显示重试入口，这部分行为无需修改。
+- 后端修正：目录/相册页改为实时枚举首选图库目录的普通目录项（存在性/普通文件/非链接立即反映），不再每页 `open/fstat/realpath` 整库每个文件；真正加载缩略图、原文件或保存/Range 时仍对单个文件做原来的严格可读/身份/大小/流摘要校验。因此 DTO、分页、错误码、App 页面/保存引擎、Room、缓存地址和 APK 均未改；语义边界新增写在第 10.1 节，见 [API 契约](API_CONTRACT.md)。
+- 后端最终构建已在用户 8787 生效；补齐运行尾段实测 `/health` 平均 **21.6 ms**、结束空闲后平均 **17 ms**，同一生产库只读调用图集目录由约 **600–640 ms → 47–67 ms**、Camera 首 60 项由约 **425–428 ms → 39–50 ms**。最终后端 **44 项**回归全部通过，生产补齐自然收尾；详情见[后端验证第 13 节](../../backEnd/docs/VERIFICATION.md)。本轮没有重新构建或安装 APK，仍使用 1.7 (8) 的 [image-back-debug.apk](../dist/image-back-debug.apk)（大小/哈希见第 16 节）；没有真机重截图，不能把服务端计时冒充手机端全流程实测。
+
+## 18. 2026-12-23 晚：旧文件补齐疑惑的删除键（1.8 (9)）
+
+### 18.1 需求与行为
+
+- 场景：图片上传后用户在服务器侧删除了文件，补齐到新目录时没有可用的已校验源，每轮都会把同一文件列为“有疑惑”。本轮在 App “设置 → 旧文件补齐”的当前疑惑列表提供每项 **“删除”** 键与二次确认，删除后不会再反复出现同一补齐疑惑。
+- App 使用新的顶层 `BackfillDto.doubtful:[{mediaId, albumName, originalName, reason}]` 作为**当前**待处理列表；旧 `lastResult.doubtful` 只作不可变历史保留。状态提示改由当前 `doubtful` 决定，因此删除最后一条后不再显示“有异常”，而是“已完成（已失效）”，并明确本轮原有疑惑已删除、后续补齐不会处理该条目。
+- 删除调用 `DELETE /api/v1/settings/backfill/doubtful/{mediaId}`（媒体 ID 作为 URL path segment 编码），成功使用返回的新 DTO 更新界面。确认对话框明确说明：只删除旧文件补齐待办，不删除备份目录、已校验副本或历史日志；以后从手机重新上传/备份/重试该文件会自动恢复补齐资格。重复点击受防重入状态保护，失败显示独立错误 Banner，仍可重试。
+- 历史结果卡片改名“最近一次补齐记录（历史）”，显示“当时有疑惑 N 项”并说明旧日志不会让已删除的疑惑重新进入队列；后端历史日志字面内容未改。删除不会自动开启下一轮，仍需另选日期和时间。
+
+### 18.2 代码与接口测试
+
+- `ApiModels.kt` 增加 `BackfillDoubtfulDto` 与默认为空的 `BackfillDto.doubtful`；`ApiClient.kt` 增加编码单个媒体 ID 的 DELETE；`SettingsViewModel.kt` 增加 `deleteBackfillDoubtful(mediaId)`、删除中/错误状态，并阻断删除期间并发保存、清连接等操作；`SettingsScreen.kt`/`BackupApp.kt` 增加当前疑惑卡片、删除确认和状态分支。Room 数据库版本、上传/在线图库协议和旧 APK 数据未改。
+- 新增 `ApiClientTest` 一项：断言 DELETE 方法、`/api/v1/settings/backfill/doubtful/media%2Fwith%20space` 路径编码、Bearer 头、成功解析顶层 `doubtful=[]`，并确认历史 `lastResult.doubtful` 仍能读取。最终 `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain`：**BUILD SUCCESSFUL，13 个套件、57 个 JVM 测试通过（0 failures / 0 errors / 0 skipped），lint 0 errors / 12 warnings**（11 个依赖新版本提示 + 1 个既有 lint 工具提示）。后端 46 项及 App API 集成验证见[后端第 14 节](../../backEnd/docs/VERIFICATION.md)。
+
+### 18.3 Android 37 模拟器真实操作
+
+- 重新安装最终 APK 到无窗口 `phoneApp_API_37` 模拟器（包名 `com.example.image_back`、versionCode 9/versionName 1.8），清理该 App 原有验收数据后，在设置 UI 输入临时隔离后端地址 `10.0.2.2:8799` 与本次测试令牌，点击“测试连接”→允许“附近设备/本地网络”系统权限→“验证并保存”，界面显示“连接成功，令牌有效 · 服务版本 1.0.0 · 设置已保存”。
+- 隔离后端通过正式管理员/App API 真实上传一张测试媒体并在 A/B 两个目录各完成一份副本，随后在服务器目标目录删除文件、添加第三个目录并实际开启补齐；App 旧文件补齐卡片实际显示 **“待处理疑惑 · 1 项”**、`Camera/服务器已删除的测试图片.jpg`、三个目录的 `NO_SOURCE` 原因和“删除”键。点击后弹出确认框，确认按钮为“删除”；点击确认后界面实际显示 **“补齐状态 · 已完成（已失效）”**、当前疑惑消失，并保留历史卡片“当时有疑惑 1 项”。隔离实例 API 随后返回 `doubtful=[]`；再选择新起点运行第二轮补齐返回 `successCount=0, doubtful=[]` 且 notes 为“本轮没有需要补齐的旧文件”，未新增失败尝试或重复疑惑日志。
+- 截图（1080×2400，模拟器真实截图）：
+  - [38-qingyun-backfill-doubt.png](screenshots/38-qingyun-backfill-doubt.png)：待处理疑惑列表与“删除”键。
+  - [39-qingyun-backfill-doubt-confirm.png](screenshots/39-qingyun-backfill-doubt-confirm.png)：删除前二次确认，写明不删文件/日志及恢复资格边界。
+  - [40-qingyun-backfill-doubt-deleted.png](screenshots/40-qingyun-backfill-doubt-deleted.png)：删除后的当前状态（已完成/已失效）与保留的历史卡片。
+- 测试使用隔离临时数据目录、临时目标、临时账号与令牌，验收后已停止临时后端并关闭模拟器；未碰生产库里的两条真实 HEIC 疑惑，也未替用户上传或删除任何手机文件。没有真机重装或真机点击记录；本轮视觉验收仅在 Android 37 AVD，未覆盖其它尺寸/系统。
+
+### 18.4 最终 APK
+
+- 版本：`versionName 1.8 / versionCode 9`，应用标签“轻云图库”，包名不变。
+- [dist/image-back-debug.apk](../dist/image-back-debug.apk)：**29,232,275 字节，SHA-256 `30A96EB9A35D7EEF7DAD9A37FFECA21305116755EABA5AF9BAEEBC7B4483AD80`**。
+- `aapt2 dump badging` 核对包名/标签/版本；`apksigner verify --verbose --print-certs` exit 0（v1/v2，Android Debug 证书）；`zipalign -c -P 16 4` exit 0。它是 debug 签名验收包，不是 release 签名。后端最终部署为 PID 22456、schema v5；后端与 APK 均未 commit/push/上传 GitHub Release。
+
+## 19. 2026-12-23 晚：逐条界面精简与在线图片手势（1.9 (10)）
+
+### 19.1 用户建议逐条落地
+
+原始清单编号为 1–11、13，没有第 12 条，共 12 项：
+
+1. 在线图库标题下小字改为用户指定的“只展示第一个备份文件”。
+2. 删除在线图库页“在线只读，不等于全部备齐”整块说明。
+3. 在线图片首次打开保持“顶部图片/图集信息 + 底部保存区”；点按图片后上下两块全部隐藏，仅保留图片；再点一次恢复。删除保存按钮下方“只读查看会……对应系统图集”小字。视频预览保持原样。
+4. 在纯图状态可左右滑动切换图片；已加载图片看完时继续请求下一分页，跳过视频。当前页原图暂时加载失败时最多自动重试 2 次；缩放后单指拖动不会误切页。保存按钮在显示时始终对应当前图片。
+5. 删除“保存整个图集到手机”按钮下方“逐个保存原始文件……占用空间”小字；保存确认清单仍显示数量/总大小。
+6. 去掉重复的数量角标/统计行：本地首页封面 `N 项`、“N 个图集”和连接状态旁“已发现 N 个图集 · M 项媒体”；本地图集详情标题下“N 项 · 图片与视频混合时间线”；在线图库封面 `N 项`、列表旁“共 N 个 · 下拉可刷新”、详情标题下“N 项可查看 · …”。保留图片/视频/字节数、筛选计数、任务进度、保存确认清单和日志计数等业务信息。
+7. 删除“备份任务”标题下小字，以及任务列表中的“每张原文件上传完成后……相册变绿”说明块；空任务引导保留。
+8. 删除本地图集每个图片/视频缩略图左上角的类型小方块；选择态勾选、上传进度/状态文字、视频时长和播放标记保留。
+9. 日志页大标题改为“执行日志”，删除标题下小字与“服务器备份的成功数量……列在‘有疑惑’”说明块；日志卡原有的成功数、疑惑项、注意提示仍保留。
+10. 设置标题下小字改为用户原文“当前仅推荐局域网使用，非局域网出现数据泄露与软件无关”。
+11. 删除“测试连接/验证并保存”下方两段“保存前会先调用 `/health`……使用明文”技术说明；保留 Android 17 本地网络权限引导以及实际操作的结果/错误 Banner。
+13. 旧文件补齐移除“补齐状态 · …”整块（包括运行/完成/异常文案）以及“补齐有异常，不会计为成功”横幅；保留补齐开关、时间选择/失效提示、当前可删疑惑、设置错误 Banner、最近历史记录。
+
+### 19.2 实现与自动化
+
+- 入口与布局改动在 `ui/online/OnlineLibraryScreen.kt`、`OnlinePreviewDialog.kt`、`ui/media/AlbumsScreen.kt`、`AlbumDetailScreen.kt`、`ui/tasks/TasksScreen.kt`、`ui/logs/LogsScreen.kt`、`ui/settings/SettingsScreen.kt`、`ui/components/Components.kt`；`PageHeader` 在副标题为空时不绘制标题下说明区。删除不再使用的 `TypeGlyph` 与补齐状态展示私有函数/数据类。后端、Room schema、在线图库接口和备份/保存语义均未改。
+- 在线预览用 `HorizontalPager` 只分页图片；点按与缩放共用同一 Image 手势层，以 `transformable(canPan = { scale > 1f })` 在 1x 时把水平拖动交给 Pager；`userScrollEnabled = !chromeVisible` 让滑动只在纯图状态生效。保存确认回调改为传入当前页 `OnlineMedia`，避免切图后仍保存打开时的第一张。
+- 新增 `OnlinePreviewPagingTest` 两项：验证预览页只保留图片并保持相册顺序、初始页命中与兜底。最终 `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain`：**BUILD SUCCESSFUL，14 个测试套件、59 个 JVM 测试通过，0 failures / 0 errors / 0 skipped，lint 0 errors / 12 warnings**（均为既有依赖更新/工具提示）。APK 构建成功。
+
+### 19.3 Android 37 模拟器最终验收
+
+- 无窗口 AVD `phoneApp_API_37` 上安装**最终 1.9 (10) APK**，清空 App 数据并授予模拟器媒体/本地网络权限。在线图库使用隔离的临时 Node HTTP/1.1 验收服务 `10.0.2.2:8799`，提供 4 张不同的合成 JPEG（无用户私人图片），并返回非空的模拟执行日志、以及一个 `enabled=true / RUNNING / attentionMessage` 的补齐 DTO，便于验证旧异常块确实消失。临时令牌仅用于该隔离服务，验收后已停止服务并关闭模拟器。
+- 首页与本地图集：`服务器已连接` 保留，但不再有图集总数/媒体总数、封面 `N 项`、标题下 `N 项`；本地 Camera 图集的 3 张图片 + 2 段视频缩略图左上角均无类型小方块，选择/时长/状态文字仍可见。
+- 在线列表/详情：副标题仅为“只展示第一个备份文件”，无“在线只读，不等于全部备齐”；无封面/列表/标题数量展示。详情只有图集名、保存按钮、4 个媒体格，保存按钮下无说明小字。
+- 预览：首图打开显示文件名、图集/类型/大小、`在线只读`、时间与“保存原文件到手机”，无旧底部小字；点图片后 UI 树只剩图片的 `content-desc`，截图只有图片与系统栏；左滑后 `content-desc` 变为 `验收图片-2.jpg` 且无错误提示；再点后顶部/底部恢复并显示第 2 张名称/大小/时间；点保存的确认对话框也显示第 2 张原文件名。取消后再次进入纯图并右滑回到第 1 张，控件显示第 1 张，证明双向切换及当前项联动。
+- 任务/日志/设置：任务空状态页面显示标题与引导，无旧标题小字/说明块（非空任务的旧说明也已在代码删除；本轮未创建手工备份任务造非空数据）。日志页在**非空**服务器日志下只显示“执行日志”、卡片和底部状态，无顶部小字和旧统计口径横幅。设置顶部显示用户指定副标题，旧 `/health`/HTTP 明文两段小字不在树中；滚动到旧文件补齐，真实旧版会显示的 `RUNNING + attentionMessage` 场景在此版本只显示开关、补齐起点、历史卡与权限说明，UI 树中“补齐状态”“不会计为成功”均为 false。
+- 真实截图均为 1080×2400，位于 `docs/screenshots/`：
+  - [41 首页精简](screenshots/41-qingyun-ui-home-clean.png)
+  - [42 在线图库精简](screenshots/42-qingyun-ui-online-clean.png)
+  - [43 在线图集详情精简](screenshots/43-qingyun-ui-online-album-clean.png)
+  - [44 在线预览初始信息与保存区](screenshots/44-qingyun-online-preview-controls.png)
+  - [45 点按后仅显示图片](screenshots/45-qingyun-online-preview-image-only.png)
+  - [46 纯图左滑后的第 2 张](screenshots/46-qingyun-online-preview-swiped-hidden.png)
+  - [47 再点恢复第 2 张信息](screenshots/47-qingyun-online-preview-swiped-controls.png)
+  - [48 任务页精简](screenshots/48-qingyun-ui-tasks-clean.png)
+  - [49 非空执行日志](screenshots/49-qingyun-ui-logs-clean.png)
+  - [50 设置页文案与连接说明精简](screenshots/50-qingyun-ui-settings-clean.png)
+  - [51 旧文件补齐去状态/异常块](screenshots/51-qingyun-ui-backfill-clean.png)
+  - [52 本地图集缩略图无左上角方块](screenshots/52-qingyun-ui-local-album-clean.png)
+
+### 19.4 验收包、正式 APK 与边界
+
+- 版本：`versionName 1.9 / versionCode 10`，包名 `com.example.image_back`，标签“轻云图库”。19.1–19.3 的界面手势验收使用过程中的 debug 验收包 [dist/image-back-debug.apk](../dist/image-back-debug.apk)（29,630,416 字节，SHA-256 `26DB06ED16EC104BD9FB1939E8207AA3DC645F4EAC00DA2A212EE8D8BCDB3ED9`；Android Debug 证书，v1/v2，仅开发/验收）。
+- 用户要求把该版本作为正式版并命名为“轻云图库”后，执行 `.\gradlew.bat :app:assembleRelease --console=plain`（BUILD SUCCESSFUL，R8/资源优化、非 debuggable）；对 `app-release-unsigned.apk` 做 `zipalign -P 16 4`，再使用仓库外新生成的专用 release 密钥做 `apksigner sign`，得到正式资产 [dist/qingyun-gallery-1.9-release.apk](../dist/qingyun-gallery-1.9-release.apk)：**8,928,420 字节，SHA-256 `D5D7E2AC861B1702C1450CB9927949D5B1878801A10B0ACEC55201F35D57014F`**。
+- 正式 APK 验证：`apksigner verify --verbose --print-certs` 通过 v1/v2/v3，签名者 `CN=Qingyun Gallery, OU=Android Release, O=Qingyun Gallery, C=CN`，RSA 4096；证书 DER SHA-256 `46536A26429AF43CDEE430A77B81598E8078A129B09A94187AFDB67A0A20B448`（公钥证书 [release-signing-cert.pem](release-signing-cert.pem)）。`aapt2 dump badging` 显示包名、标签“轻云图库”、versionName 1.9/versionCode 10；`zipalign -c -P 16 4` exit 0。release 私钥/口令保存在仓库外且不提交，项目方必须离线备份；正式包与 debug 包签名不同，不能覆盖安装。
+- Android 37 模拟器上先卸载旧 debug 验收包，再全新安装正式 release APK 成功；启动后前台为 `com.example.image_back/.MainActivity`，UI 树显示“轻云图库”、系统图集等首页内容，logcat 未见崩溃。release 包已验证到启动/首页；完整在线手势交互是在同源代码的 debug 验收包上完成，R8 优化后的 release 包未重新跑完整后台保存与媒体写入流程。未在真机安装正式版，其他尺寸/系统沿用既有边界。
+- 本轮未改或重启生产后端；后端 `npm.cmd run verify` 复跑 typecheck/build 通过、**13 个测试文件、46 项全部通过**。生产数据库和之前 1.8 的后端部署保持不动。正式 Release 由 `.github/workflows/release-apk.yml` 在推送 `v1.9-build10` 标签后发布，标题为“轻云图库”，上传上述正式 APK，并在回读附件大小/SHA-256 后写入 `release-verified/v1.9-build10` 回执标签。

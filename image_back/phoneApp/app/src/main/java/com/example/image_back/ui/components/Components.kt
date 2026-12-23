@@ -255,32 +255,20 @@ fun PageHeader(
         }
         Spacer(Modifier.height(3.dp))
         Text(title, style = MaterialTheme.typography.displaySmall)
-        Spacer(Modifier.height(7.dp))
-        Text(
-            subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (subtitle.isNotBlank()) {
+            Spacer(Modifier.height(7.dp))
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
 @Composable
 fun Dot(color: Color, modifier: Modifier = Modifier, size: Dp = 8.dp) {
     Box(modifier.size(size).clip(CircleShape).background(color))
-}
-
-@Composable
-fun TypeGlyph(kind: MediaKind, modifier: Modifier = Modifier, tint: Color = Color.White) {
-    Surface(modifier = modifier.size(29.dp), shape = RoundedCornerShape(10.dp), color = Color(0xFF172332).copy(alpha = 0.54f)) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                if (kind == MediaKind.IMAGE) Icons.Rounded.Image else Icons.Rounded.Movie,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
 }
 
 /**

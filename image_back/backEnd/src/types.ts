@@ -116,6 +116,18 @@ export interface BackfillPlanDto {
   attentionMessage: string | null;
 }
 
+/**
+ * A current unresolved old-file-backfill item. Unlike the immutable
+ * `lastResult.doubtful` entries in the permanent log, this live list is tied
+ * to a concrete media id and can be removed from future backfill work.
+ */
+export interface BackfillDoubtfulDto {
+  mediaId: string;
+  albumName: string;
+  originalName: string;
+  reason: string;
+}
+
 export interface BackfillDto {
   enabled: boolean;
   startAt: number | null;
@@ -123,6 +135,8 @@ export interface BackfillDto {
   updatedAt: number;
   plan: BackfillPlanDto | null;
   lastResult: LogDto | null;
+  /** Currently unresolved items from the latest backfill plan; never history. */
+  doubtful: BackfillDoubtfulDto[];
 }
 
 export type VerificationState = 'QUEUED' | 'RUNNING' | 'COMPLETED';

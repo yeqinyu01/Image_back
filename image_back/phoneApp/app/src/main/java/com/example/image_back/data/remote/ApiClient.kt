@@ -144,6 +144,19 @@ class ApiClient(
             ),
         )
 
+    suspend fun deleteBackfillDoubtful(profile: ApiProfile, mediaId: String): BackfillDto {
+        val url = "${profile.baseUrl.trimEnd('/')}$API/api/v1/settings/backfill/doubtful"
+            .toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.addPathSegment(mediaId)
+            ?.build()
+            ?: throw ApiException("INVALID_INPUT", 0, "服务器地址格式不正确", false)
+        return decode(
+            "删除补齐疑惑",
+            execute(authed(profile, url.toString()).delete().build()),
+        )
+    }
+
     suspend fun startVerification(profile: ApiProfile, mediaId: String): StartVerificationResponse =
         decode(
             "开始复核",

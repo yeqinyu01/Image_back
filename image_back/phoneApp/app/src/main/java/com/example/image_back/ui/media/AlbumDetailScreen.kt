@@ -94,7 +94,6 @@ import com.example.image_back.ui.components.Dot
 import com.example.image_back.ui.components.EmptyState
 import com.example.image_back.ui.components.MediaThumbnail
 import com.example.image_back.ui.components.ToneBanner
-import com.example.image_back.ui.components.TypeGlyph
 import com.example.image_back.ui.components.statusColor
 import com.example.image_back.util.formatBytes
 import com.example.image_back.util.formatDateTime
@@ -270,11 +269,6 @@ private fun AlbumTopBar(
                 style = MaterialTheme.typography.titleLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "${state.albumItems.size} 项 · 图片与视频混合时间线",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (state.selectionMode) {
@@ -599,7 +593,6 @@ private fun MediaTile(
             if (isSelected) {
                 Box(Modifier.fillMaxSize().background(color.copy(alpha = 0.16f)))
             }
-            TypeGlyph(item.mediaKind, Modifier.align(Alignment.TopStart).padding(6.dp))
             Column(
                 Modifier.align(Alignment.TopEnd).padding(5.dp),
                 horizontalAlignment = Alignment.End,
